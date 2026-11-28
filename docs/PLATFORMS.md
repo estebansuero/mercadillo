@@ -15,17 +15,27 @@ Resultados verificados en pruebas reales multi-categoría (*Kindle Paperwhite*, 
 | `wallapop` | Wallapop | **Navegador local** (`minimizado` vía CDP, ~4,3–4,5 s) | **Alta** (5/5 en las 4 categorías; títulos limpios, precios exactos, 100 % imágenes CDN) | **Alta** (~4,7–4,8 s; descripción completa `__NEXT_DATA__`, `estado`, `ubicacion`, `vendedor` + `vendedor_valoracion`, alertas de bloqueo de cuenta/desgaste y WebPs de ~24–39 KB como `ImageContent`) | `min_sale_price`, `max_sale_price`, `order_by` / localidad no | Requiere modo `minimizado` (escritorio con GUI); en modo `headless` (servidores sin GUI) devuelve HTTP 403 (`estado: "bloqueado"`) y entrega `plan` / `SEARXNG_URL`. |
 | `ebay` | eBay España | **Navegador local** (`minimizado` vía CDP, ~2,5–3,5 s) | **Alta** (5/5 en las 4 categorías; títulos limpios, precios exactos, `estado`, `s-l500.webp` y **100 % `envio_eur` confirmado** en las tarjetas: `0 €` gratis, `10 €`, `15,99 €`) | **Intermitente / Bloqueado** en fichas frías `/itm/` (comprobación temporal *«Comprobación del navegador antes de acceder a eBay.»* → `estado: "bloqueado"`) | `_udlo`, `_udhi`, `_sop`, `LH_ItemCondition=3000` / localidad no | En `headless` puro la búsqueda también devuelve HTTP 403. En modo `minimizado`, las tarjetas de búsqueda ya traen precio + envío confirmado + estado + imagen aunque la ficha fría `/itm/` se bloquee. |
 | `vinted` | Vinted | **Navegador local** (`headless` silencioso si va solo, o `minimizado` compartido, ~1,3–1,6 s) | **Alta** (5/5 en las 4 categorías; incluye `comisiones_eur` confirmada, `estado` e `imagen_url`) | **Alta** (~1,5–1,7 s; descripción completa, señales, vendedor, WebPs de ~100–160 KB válidas para `ImageContent`) | `price_from`, `price_to`, `order`, `currency=EUR` / localidad no | 1) Opera en toda Europa: puede devolver vendedores de Francia, Italia o Países Bajos (revisar idioma y tipo de enchufe/región). 2) Las tarjetas de búsqueda no exponen `ubicacion`. 3) El envío varía según país y transportista (paso 2). |
-| `milanuncios` | Milanuncios | **HTTP directo** (~0,47–0,54 s) | **Alta** (5/5 en las 4 categorías; ubicación, descripción, estado, `reservado`, vendedor e imagen CDN) | **Alta** con uso moderado (`vendedor_valoracion`, `vendedor_opiniones`, descripción completa, WebPs de 5–15 KB) | `desde`, `hasta`, `orden`, **`/anuncios-en-<localidad>/`** | Consultas consecutivas muy rápidas (`buscar` seguido de múltiples `inspeccionar`) pueden disparar una verificación temporal HTTP 200 (*«Pardon Our Interruption»*); Mercadillo la detecta honestamente como `estado: "bloqueado"` sin evadirla. |
+| `milanuncios` | Milanuncios | **HTTP directo** (~0,47–0,54 s) | **Alta** (5/5 en las 4 categorías; ubicación, descripción, estado, `reservado`, vendedor e imagen CDN) | **Alta** con uso moderado (`vendedor_valoracion`, `vendedor_opiniones`, descripción completa, WebPs de 5–15 KB) | `desde`, `hasta`, `orden`, **`/anuncios-en-<localidad>/`** | Pocas peticiones seguidas disparan un **CAPTCHA** (*«Pardon Our Interruption»*, HTTP 200) que puede durar más de una hora por IP; Mercadillo lo marca como `estado: "bloqueado"` y nunca lo resuelve. |
 | `cashconverters` | Cash Converters | **HTTP directo** (~0,31–0,67 s) | **Muy alta** en electrónica, consolas, telefonía y hogar (no vende ropa/moda) | **Muy alta** (~0,3 s texto / ~1,2 s con JPEGs de 6–20 KB); descripción larga, desgaste, tienda, `3 años de garantía` y `envio_eur: 0` si `>= 50 €` | `pmin`, `pmax`*, `srule` / localidad no | `pmin`/`pmax` filtran sobre el precio previo a rebajas promocionales; no cubre moda/ropa. |
 
 ---
+
+### Profundidad por plataforma (máximo que recorre `auto`, que se detiene antes si una página ya no aporta anuncios relevantes)
+
+| Plataforma | Cómo se profundiza | Ritmo / límites observados |
+| --- | --- | --- |
+| Wallapop | Sin paginación por URL (el «Cargar más» queda tras el banner de cookies, que Mercadillo no acepta por ti): pasadas por orden (relevancia, precio ascendente, recientes) y 3 franjas de precio si hay mín/máx. ~40 anuncios por pasada, ~150-210 en total. | Geolocaliza por IP. Sin bloqueos observados con 6 pasadas por búsqueda. |
+| Vinted | `page=N` (hasta 4 páginas) + pasada por precio ascendente + consultas alternativas (traducciones). ~100-230 anuncios. | Sin bloqueos observados. |
+| eBay España | Una sola página con `_ipg=240` (sin pasada extra por defecto). | **Limita por IP según el volumen**: tras ~10-20 búsquedas seguidas responde HTTP 403 incluso a una página. Mercadillo espacia ≥ 6 s y aplica enfriamiento de 15 min tras un 403. |
+| Cash Converters | `start`/`sz=60` (hasta 4 páginas) + pasada por precio ascendente. Hasta ~170 anuncios. | Espaciado ≥ 0,8 s y caché de 10 min. |
+| Milanuncios | Una sola petición a `/anuncios/<slug>.htm` con `desde`, `hasta` y `orden` (~30 anuncios, sin paginación). | Verificación **CAPTCHA** con pocas peticiones seguidas (persistió > 1 h en pruebas); nunca se intenta resolver. Evita ráfagas de búsquedas e inspecciones seguidas. |
 
 ## Detalles de URLs, parsers y consultas web por plataforma
 
 ### 1. Cash Converters (`cashconverters`)
 
 - **Acceso directo**: `fetch` GET estándar (timeout 8 s, comprobación de mismo dominio). Extrae datos de `data-product-datalayer`, `.store-tile-info-wrapper` (tienda/ciudad) y fallback `.product-tile`. En detalle (`inspeccionar`) extrae `#collapse-description`, estado, `reservado`, `garantia: "3 años de garantía"`, `envio_eur: 0` cuando `precio_eur >= 50` y fotos `?d=large` deduplicadas.
-- **URL de búsqueda**: `https://www.cashconverters.es/es/es/search/?q=<producto>` (`pmin`, `pmax`, `srule`: `recientes` → `Novedad Tienda Desde`, `baratos` → `price-low-to-high`).
+- **URL de búsqueda**: `https://www.cashconverters.es/es/es/search/?q=<producto>` (`pmin`, `pmax`, `srule`: `recientes` → `Novedad Tienda Desde`, `baratos` → `price-low-to-high`; paginación `start` + `sz` hasta 60).
 - **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:www.cashconverters.es/es/es/segunda-mano/`
 - **Anuncio canónico**: `https://www.cashconverters.es/es/es/segunda-mano/<ID>.html` (también normaliza `/es/es/comprar/...?firstProduct=<ID>`).
 
@@ -42,7 +52,8 @@ Resultados verificados en pruebas reales multi-categoría (*Kindle Paperwhite*, 
 ### 3. Vinted (`vinted`)
 
 - **Navegador local**: consulta la búsqueda y fichas individuales mediante Chrome/Edge local (`puppeteer-core`). Extrae precio, protección al comprador confirmada (`comisiones_eur`), estado, vendedor, descripción JSON-LD, `reservado` y fotos WebP.
-- **URL de búsqueda**: `https://www.vinted.es/catalog?search_text=<producto>&currency=EUR` (`price_from`, `price_to`, `order`: `relevance`, `newest_first`, `price_low_to_high`).
+- **URL de búsqueda**: `https://www.vinted.es/catalog?search_text=<producto>&currency=EUR` (`price_from`, `price_to`, `order`: `relevance`, `newest_first`, `price_low_to_high`; paginación `page`).
+- **Origen**: las tarjetas no muestran el país; Mercadillo lo deduce por el idioma del título (francés, italiano, alemán, neerlandés, portugués, inglés → `origen: "ue"` con aviso de envío internacional).
 - **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:www.vinted.es/items/`
 - **Anuncio canónico**: `https://www.vinted.es/items/<id-numérico>[-slug]`.
 
@@ -56,7 +67,8 @@ Resultados verificados en pruebas reales multi-categoría (*Kindle Paperwhite*, 
 ### 5. eBay España (`ebay`)
 
 - **Navegador local (`minimizado` vía CDP en modo `auto`)**: extrae anuncios usados reales filtrando tarjetas promocionales *«Shop on eBay»* y sufijos de accesibilidad; captura precio exacto, `estado`, imagen `s-l500.webp` y **`envio_eur` confirmado** directamente desde la tarjeta de búsqueda (`0 €` si es envío gratis o importe exacto en euros). En `inspeccionar`, una ficha fría `/itm/` puede recibir una comprobación temporal del navegador que se reporta honestamente como `estado: "bloqueado"`.
-- **URL de búsqueda**: `https://www.ebay.es/sch/i.html?_nkw=<producto>&LH_ItemCondition=3000` (`_udlo`, `_udhi`, `_sop`: `relevancia` → `12`, `recientes` → `10`, `baratos` → `15`).
+- **URL de búsqueda**: `https://www.ebay.es/sch/i.html?_nkw=<producto>&LH_ItemCondition=3000` (`_udlo`, `_udhi`, `_sop`: `relevancia` → `12`, `recientes` → `10`, `baratos` → `15`; `_ipg` 60/120/240 y `_pgn`).
+- **Origen**: la tarjeta indica el país del vendedor; Mercadillo marca `fuera_ue` (Reino Unido, EE. UU., Japón, China…) con aviso de IVA de importación y aduana, y `ue` con aviso de envío internacional.
 - **Consulta web (`consulta_web`)**: `<producto> "usado" [localidad] [-excluir...] site:www.ebay.es/itm/`
 - **Anuncio canónico**: `https://www.ebay.es/itm/<9+ dígitos>` (normaliza `/itm/<slug>/<id>` a `/itm/<id>`).
 

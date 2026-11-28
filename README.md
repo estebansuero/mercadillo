@@ -5,10 +5,18 @@ Motor **agent-first** (CLI JSON + servidor MCP + Agent Skill) para buscar, inspe
 Cubre cinco plataformas españolas: **Cash Converters**, **Milanuncios**, **Vinted**, **Wallapop** y **eBay España**.
 
 - **CLI agent-first (`mercadillo`)**: salida **JSON por defecto** (`--format json | markdown`), diseñada para consumo directo por agentes o scripts, con sesión persistente de 24 h en `~/.mercadillo/sesion.json` para refinar en 0 ms.
-- **Servidor MCP por `stdio`**: **8 herramientas tipadas** (incluida `inspeccionar_anuncio` con fotos reales como `ImageContent` MCP) y **3 prompts nativos** (`cazar_chollo`, `evaluar_anuncio` y `buscar_por_imagen`).
+- **Servidor MCP por `stdio`**: **8 herramientas tipadas** (incluida `inspeccionar_anuncio` con fotos reales como `ImageContent` MCP) y **3 prompts nativos** (`buscar_y_comparar`, `evaluar_anuncio` y `buscar_por_imagen`).
 - **Agent Skill** ([`skills/mercadillo/SKILL.md`](skills/mercadillo/SKILL.md)): funciona tanto en chats web sin instalar nada como potenciada con el MCP o la CLI local.
 
 ---
+
+## Cómo busca y compara
+
+1. **Búsqueda adaptativa** (`profundidad: "auto"`, por defecto): varias páginas por mercado, pasada por precio ascendente y franjas de precio en Wallapop, **mientras sigan apareciendo anuncios relevantes**; se corta sola cuando una página ya no aporta. De ~40 a 150-750 anuncios en productos populares, sin perder tiempo en los de nicho. Opcionalmente, **consultas en otros idiomas** que redacta el agente para Vinted (`--alt` / `consultas_alternativas`).
+2. **Filtro de relevancia en 2 capas**: un filtro básico determinista marca cada anuncio como `alta`/`dudosa`/`baja` (otro modelo, variante Pro/Mini/Ti, capacidad, talla, infantil o relleno sin relación) y el **LLM** revisa los dudosos (`aceptar_ids` / `descartar_ids`).
+3. **Comparativa**: `resumen_por_mercado` (cuántos, desde cuánto y mediana en cada plataforma) y `alternativas` destacadas por criterio: la más barata, la más barata en España, con garantía de tienda, la de vendedor mejor valorado y la de mejor estado. Cada anuncio trae **origen** del envío (fuera UE → IVA de importación; Canarias → DUA; otro país UE → envío más caro) y una etiqueta de precio frente a la mediana de anuncios comparables (por generación cuando la declaran).
+4. **Verificación**: `precios_a_verificar` señala precios llamativos con un motivo de duda que conviene inspeccionar antes de recomendar.
+5. **Sin robar el foco**: Chrome se abre sin ventanas (pestañas creadas por CDP en segundo plano), así que puedes seguir escribiendo mientras busca.
 
 ## Arquitectura de fuentes (5 de 5 mercados en vivo, 100 % gratuita, sin API keys)
 
@@ -69,7 +77,13 @@ Comprueba en vivo las fuentes directas (Cash Converters y Milanuncios), detecta 
 
 ```sh
 # Paso 1: busca en los 5 mercados en vivo evitando accesorios baratos (crea lote b1, TTL 24 h)
-mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --excluir funda,cargador --limite 10 --sin-ruido
+mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --excluir funda,cargador --sin-ruido
+
+# Producto genérico: añade traducciones para Vinted (vendedores de toda Europa)
+mercadillo buscar "chaqueta polar Patagonia" --min 30 --max 200 --alt "veste polaire Patagonia" --alt "giacca pile Patagonia"
+
+# Capa 2 del filtro: confirma o descarta los dudosos que lista revision_agente
+mercadillo filtrar b1 --aceptar "vinted:123456" --descartar "wallapop:987654" --solo-ue
 
 # Opcional: forzar modo de navegador (auto | headless | minimizado | visible) o desactivarlo
 mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --modo-navegador headless
@@ -168,7 +182,7 @@ Funciona al instante sin variables de entorno. Si quieres indicar un ejecutable 
 
 - **8 herramientas**: `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`.
 - **3 prompts nativos**:
-  - `cazar_chollo` (`producto`, `presupuesto_eur?`, `localidad?`, `modalidad?`): búsqueda con filtro anti-ruido, análisis sobre precio limpio e inspección de los 3–5 finalistas para confirmar envío real y estado.
+  - `buscar_y_comparar` (`producto`, `presupuesto_eur?`, `localidad?`, `modalidad?`): búsqueda adaptativa, limpieza de la muestra en 2 capas, comparativa de alternativas (precio total, estado, garantía, vendedor, origen) e inspección de las 3–5 que se propongan.
   - `evaluar_anuncio` (`url`, `producto`, `precio_eur?`, `precio_nuevo_eur?`): inspecciona la ficha (con fotos opcionales), busca comparables y calcula desviación y coste real.
   - `buscar_por_imagen` (`contexto?`, `presupuesto_eur?`, `localidad?`, `modalidad?`): protocolo multimodal sin dependencias ML locales para identificar un producto desde una foto, buscar en consultas escalonadas y verificar visualmente los finalistas con `inspeccionar_anuncio(incluir_imagenes: true)`.
 

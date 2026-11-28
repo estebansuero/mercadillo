@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { MODALIDADES } from "../core/index.js";
 
-const CazarCholloArgsSchema = z.object({
+const BuscarYCompararArgsSchema = z.object({
   producto: z
     .string()
     .trim()
@@ -75,12 +75,12 @@ const BuscarPorImagenArgsSchema = z.object({
 
 export function registrarPrompts(server: McpServer): void {
   server.registerPrompt(
-    "cazar_chollo",
+    "buscar_y_comparar",
     {
-      title: "Cazar chollo de segunda mano",
+      title: "Buscar y comparar alternativas de segunda mano",
       description:
-        "Guía paso a paso para encontrar el mejor precio real de un producto en España con estrategia honesta de envío en 2 pasos e inspección de finalistas.",
-      argsSchema: CazarCholloArgsSchema,
+        "Guía para encontrar un producto en los mercados de segunda mano de España, limpiar los resultados y comparar las alternativas reales (precio total, estado, garantía, vendedor, origen y envío), sin inventar costes.",
+      argsSchema: BuscarYCompararArgsSchema,
     },
     ({ producto, presupuesto_eur, localidad, modalidad }) => {
       const detalles: string[] = [`- Producto: ${producto}`];
@@ -89,17 +89,19 @@ export function registrarPrompts(server: McpServer): void {
       if (modalidad) detalles.push(`- Modalidad preferida: ${modalidad}`);
 
       const texto = [
-        "Quiero encontrar la mejor compra de segunda mano en España con estos criterios:",
+        "Quiero encontrar y comparar opciones de segunda mano en España con estos criterios:",
         ...detalles,
         "",
-        "Sigue este flujo agent-first con las herramientas de Mercadillo:",
-        "1. Ejecuta `buscar_anuncios` (consulta HTTP directo en Milanuncios/Cash Converters y el navegador local en el resto, sin API keys). Fija `precio_min_eur` o `excluir` para eliminar fundas, cables, cajas vacías o piezas rotas desde el principio.",
-        "2. Si algún mercado aparece como `bloqueado` o sin resultados, usa las consultas `consulta_web` del `plan` en tu buscador web y registra los anuncios válidos con `registrar_anuncios`.",
-        "3. Refina al instante sobre los `busqueda_id` existentes con `filtrar_resultados` (0 ms, sesión persistente 24 h) usando `excluir_ruido: true`.",
-        "4. Ejecuta `analizar_mercado` combinando todos los `busqueda_ids` relevantes para obtener mediana, P25, mínimo, máximo y etiquetas (`chollo`, `buen_precio`, `en_mercado`, `caro`, `sospechoso`) sobre el precio limpio del artículo (sin inventar gastos de envío).",
-        "5. **Paso 2 de envío e inspección**: llama a `inspeccionar_anuncio` sobre los **3 a 5 mejores finalistas** (usa `incluir_imagenes: true` si necesitas comprobar estado estético o accesorios) para confirmar descripción completa, defectos, estado `reservado`, valoración del vendedor, garantía y **coste real de envío**.",
-        "6. Pasa esos finalistas ya verificados a `comparar_anuncios` (dejando `envio_eur: null` en cualquier anuncio donde el envío siga sin confirmarse; nunca inventes medias de envío).",
-        "7. Presenta un veredicto claro: mejores opciones ordenadas por coste real, avisos sobre anuncios `sospechoso` o reservados, y enlaces directos. Nunca afirmes disponibilidad sin comprobar la ficha.",
+        "Sigue este flujo con las herramientas de Mercadillo:",
+        "0. **Concreta el producto**: modelo exacto, generación/año, capacidad, talla y variante (Pro/Mini/Lite…). Si falta algo que cambia mucho el precio, pregúntalo o presenta los grupos por separado.",
+        "1. Ejecuta `buscar_anuncios` (deja `profundidad: \"auto\"`: sigue paginando mientras aparezcan anuncios relevantes y para sola). Fija `precio_min_eur` y `excluir` para quitar accesorios. Si el nombre es genérico o traducible (ropa, «chaqueta polar», «bicicleta de carretera»), añade `consultas_alternativas` redactadas por ti en FR/IT/EN/PT para Vinted; con códigos de modelo universales (TR-8S, 75192) no hace falta.",
+        "2. **Limpia la muestra con `revision_agente`**: decide sobre cada `dudoso` leyendo su título y llama a `filtrar_resultados` con `aceptar_ids` / `descartar_ids`. Mira `muestra_no_relevantes` por si el filtro se pasó de estricto, y revisa los `alta` (el filtro no ve estado, packs ni generaciones sin número).",
+        "3. Si algún mercado sale `bloqueado` (Milanuncios con CAPTCHA, eBay con límite por IP), no lo reintentes: usa la `consulta_web` del `plan` en tu buscador web y registra lo que encuentres con `registrar_anuncios`.",
+        "4. Ejecuta `analizar_mercado` para tener la referencia de precio (mediana solo con anuncios relevantes, por generación si la hay), el `resumen_por_mercado` y las `alternativas` destacadas (más barata, más barata en España, con garantía, vendedor mejor valorado, mejor estado).",
+        "5. **Inspecciona** con `inspeccionar_anuncio` las 3-5 alternativas que vayas a proponer y las de `precios_a_verificar` (usa `incluir_imagenes: true` para estado y accesorios): descripción, defectos, `reservado`, vendedor, garantía y **envío real**.",
+        "6. Ten en cuenta el **origen**: `fuera_ue` suma IVA de importación del 21 % + gestión aduanera; `es_canarias` puede requerir DUA; `ue` (p. ej. Vinted con título en francés) no paga aduana pero el envío internacional suele costar bastante más. Usa `excluir_fuera_ue: true` si el usuario no quiere importar. Con `recogida`, prioriza la cercanía (solo Milanuncios filtra por localidad).",
+        "7. Pasa las alternativas verificadas a `comparar_anuncios` (envío `null` si sigue sin confirmar; nunca inventes medias de envío).",
+        "8. Presenta una **comparativa**: 3-5 opciones con sus diferencias (coste total, estado, garantía, vendedor, origen, plazo) y para qué perfil conviene cada una; la etiqueta de precio (`chollo`, `buen_precio`, `en_mercado`, `caro`, `sospechoso`) es un dato más, no el criterio único. Di cuántos anuncios se revisaron y qué mercados no respondieron. Nunca afirmes disponibilidad sin comprobar la ficha.",
       ].join("\n");
 
       return {
@@ -140,10 +142,10 @@ export function registrarPrompts(server: McpServer): void {
         "",
         "Sigue estos pasos con las herramientas de Mercadillo:",
         "1. Llama primero a `inspeccionar_anuncio` con esa `url` (usa `incluir_imagenes: true` si quieres verificar visualmente estado, defectos o accesorios incluidos) para extraer precio real, descripción completa, si está `reservado`, valoración del vendedor, garantía y coste de envío confirmado.",
-        "2. Busca comparables del mismo modelo exacto con `buscar_anuncios` (complementando mercados bloqueados vía `consulta_web` + `registrar_anuncios` si hace falta más muestra).",
+        "2. Busca comparables del mismo modelo exacto (misma generación, capacidad y variante) con `buscar_anuncios` y `profundidad: \"auto\"`. Revisa `revision_agente` y depura la muestra con `filtrar_resultados` (`aceptar_ids` / `descartar_ids`) antes de fiarte de la mediana; complementa mercados bloqueados vía `consulta_web` + `registrar_anuncios` si hace falta más muestra.",
         "3. Registra también el anuncio evaluado con `registrar_anuncios` si no estaba en el lote, y ejecuta `analizar_mercado` con `excluir_ruido: true` (y `precio_nuevo_eur` si aplica) para obtener mediana, P25, mínimo, máximo, desviación y etiqueta.",
         "4. Ejecuta `comparar_anuncios` con el envío real confirmado (o `null` si sigue pendiente) y la comisión orientativa de plataforma (`envio` vs `recogida`), sin inventar gastos de envío.",
-        "5. Resume tu veredicto (`chollo`, `buen_precio`, `en_mercado`, `caro` o `sospechoso`), detalla riesgos detectados en texto/fotos (desgaste, piezas faltantes, falta de garantía frente a reacondicionado) y sugiere una contraoferta razonable si procede.",
+        "5. Resume tu veredicto (`chollo`, `buen_precio`, `en_mercado`, `caro` o `sospechoso`) indicando con qué muestra se compara (n, generación), el origen del envío (aduanas si es fuera de la UE o Canarias), riesgos detectados en texto/fotos (desgaste, piezas faltantes, falta de garantía frente a reacondicionado) y sugiere una contraoferta razonable si procede.",
       ].join("\n");
 
       return {
@@ -188,8 +190,8 @@ export function registrarPrompts(server: McpServer): void {
         "   - `amplia`: marca + familia/línea del producto.",
         "   - `descriptiva`: tipo de producto + rasgos clave (color, material, forma) para cuando no haya logo claro.",
         "   - `excluir`: accesorios típicos que ensucian la búsqueda (funda, caja, recambio, roto, etc.).",
-        "2. **Búsqueda escalonada**: ejecuta `buscar_anuncios` con `consultas_escalonadas[0]` (`exacta`). Si devuelve pocos anuncios válidos, lanza también `amplia` (y `descriptiva` si sigue escaso) conservando cada `busqueda_id`.",
-        "3. **Filtrado y mercado**: combina los `busqueda_ids` con `filtrar_resultados` (`excluir_ruido: true`) y calcula referencias de precio con `analizar_mercado`.",
+        "2. **Búsqueda escalonada**: ejecuta `buscar_anuncios` con `consultas_escalonadas[0]` (`exacta`) y `profundidad: \"auto\"`. Si devuelve pocos anuncios relevantes, lanza también `amplia` (y `descriptiva` si sigue escaso) conservando cada `busqueda_id`; para `descriptiva` añade `consultas_alternativas` traducidas (FR/IT/EN) para Vinted.",
+        "3. **Filtrado y mercado**: combina los `busqueda_ids` con `filtrar_resultados` (`excluir_ruido: true`), resuelve los dudosos de `revision_agente` con `aceptar_ids` / `descartar_ids` y calcula referencias de precio con `analizar_mercado`.",
         "4. **Verificación visual de finalistas**: selecciona los 3 a 5 candidatos más prometedores y llama a `inspeccionar_anuncio` con `incluir_imagenes: true` para:",
         "   - Comparar visualmente las fotos del anuncio con la imagen del usuario (confirmar modelo exacto, versión, color y acabados).",
         "   - Detectar defectos, desgaste, piezas faltantes o si está `reservado`.",

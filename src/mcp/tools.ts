@@ -1,8 +1,15 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import {
+  aceptarAnuncios,
   analizarMercado,
   compararAnuncios,
+  construirRevisionAgente,
+  consultasDeLotes,
+  NIVELES_RELEVANCIA,
+  obtenerAceptados,
+  ProfundidadSchema,
+  type AnalisisMercado,
   CompareListingItemSchema,
   filtrarLotes,
   FuenteDatosSchema,
@@ -95,10 +102,22 @@ const BusquedaBaseCampos = {
   limite_por_mercado: z
     .int()
     .min(1)
-    .max(30)
+    .max(300)
     .optional()
-    .describe("Máximo de anuncios por plataforma"),
+    .describe(
+      "Máximo de anuncios por plataforma (por defecto 150 en auto y 200 en maxima; auto suele parar antes)",
+    ),
 };
+
+const MaxResultadosCampo = z
+  .int()
+  .min(1)
+  .max(200)
+  .optional()
+  .default(40)
+  .describe(
+    "Máximo de anuncios devueltos en la respuesta (los mejores tras el filtro). El lote completo queda en sesión para filtrar_resultados",
+  );
 
 const PrepararInputSchema = z.object(BusquedaBaseCampos);
 
@@ -126,6 +145,25 @@ const BuscarInputSchema = z.object({
     .optional()
     .default(false)
     .describe("Si es true, oculta accesorios, cajas vacías o unidades rotas"),
+  profundidad: ProfundidadSchema.optional()
+    .default("auto")
+    .describe(
+      "auto (por defecto, úsalo casi siempre): sigue paginando y haciendo pasadas mientras aparezcan anuncios relevantes nuevos y para sola cuando no (~10-30 s). maxima: agota todas las páginas y pasadas aunque ya no rindan (~30-60 s); solo si el usuario quiere el inventario completo de un producto muy popular",
+    ),
+  consultas_alternativas: z
+    .array(z.string().trim().min(1).max(200))
+    .max(4)
+    .optional()
+    .describe(
+      "Traducciones o sinónimos que redactas tú (FR/IT/PT/EN/DE) para encontrar vendedores europeos en Vinted: p. ej. ['veste polaire Patagonia Retro-X', 'Patagonia Retro-X fleece jacket']. No hace falta para códigos de modelo universales (TR-8S, 75192). Ojo: el envío internacional suele costar bastante más",
+    ),
+  mercados_alternativas: z
+    .array(MercadoSchema)
+    .min(1)
+    .max(MERCADOS.length)
+    .optional()
+    .describe("Mercados donde lanzar consultas_alternativas (por defecto solo vinted; eBay limita por IP con pocas peticiones)"),
+  max_resultados: MaxResultadosCampo,
 });
 
 const AnuncioRegistroItemSchema = z.object({
@@ -220,6 +258,28 @@ const FiltrarInputSchema = z.object({
     .describe("URLs o IDs a descartar de la sesión"),
   producto: z.string().trim().min(1).max(200).optional(),
   modalidad: ModalidadCompraSchema.optional().default("envio"),
+  aceptar_ids: z
+    .array(z.string().trim().min(1).max(2048))
+    .max(100)
+    .optional()
+    .describe(
+      "URLs, IDs o mercado:id que TÚ confirmas como el producto pedido tras leer el título (pasan a relevancia alta y entran en la mediana)",
+    ),
+  relevancia_minima: z
+    .enum(NIVELES_RELEVANCIA)
+    .optional()
+    .default("dudosa")
+    .describe(
+      "alta: solo coincidencias claras · dudosa (defecto): incluye las que debes revisar · baja: todo, incluidos otros modelos",
+    ),
+  excluir_fuera_ue: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Oculta envíos desde fuera de la UE o desde Canarias/Ceuta/Melilla (IVA de importación, aduanas/DUA)",
+    ),
+  max_resultados: MaxResultadosCampo,
 });
 
 const AnalizarMercadoInputSchema = z.object({
@@ -251,6 +311,12 @@ const AnalizarMercadoInputSchema = z.object({
   modalidad: ModalidadCompraSchema.optional().default("envio"),
   excluir_ruido: z.boolean().optional().default(false),
   excluir: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  aceptar_ids: z
+    .array(z.string().trim().min(1).max(2048))
+    .max(100)
+    .optional()
+    .describe("Anuncios que confirmas como el producto pedido (pasan a relevancia alta)"),
+  max_resultados: MaxResultadosCampo,
 });
 
 const CompararAnunciosInputSchema = z.object({
@@ -332,6 +398,12 @@ function normalizarItemRegistro(
   return { listing: parsed.data };
 }
 
+/** Devuelve solo los N mejores anuncios (el lote completo sigue en sesión). */
+function recortarAnalisis(analisis: AnalisisMercado, max: number): AnalisisMercado {
+  if (analisis.anuncios.length <= max) return analisis;
+  return { ...analisis, anuncios: analisis.anuncios.slice(0, max) };
+}
+
 function validarRangoPrecios(min?: number, max?: number): string | null {
   if (min !== undefined && max !== undefined && min > max) {
     return "precio_min_eur no puede ser mayor que precio_max_eur.";
@@ -393,6 +465,9 @@ export function registrarHerramientas(server: McpServer): void {
         limite_por_mercado: entrada.limite_por_mercado,
         usar_navegador: entrada.usar_navegador,
         modo_navegador: entrada.modo_navegador,
+        profundidad: entrada.profundidad,
+        consultas_alternativas: entrada.consultas_alternativas,
+        mercados_alternativas: entrada.mercados_alternativas,
       };
 
       const resultado = await buscarEnFuentes(query);
@@ -401,13 +476,17 @@ export function registrarHerramientas(server: McpServer): void {
         mercados: query.mercados,
         consulta: query,
       });
-      const analisis = analizarMercado(resultado.anuncios, {
+      const analisisCompleto = analizarMercado(resultado.anuncios, {
         producto: query.producto,
+        consultas: resultado.consultas,
+        aceptados: obtenerAceptados(),
         presupuesto_eur: query.precio_max_eur,
         excluir: query.excluir,
         excluir_ruido: entrada.excluir_ruido,
         modalidad: entrada.modalidad,
       });
+      const revision = construirRevisionAgente(analisisCompleto);
+      const analisis = recortarAnalisis(analisisCompleto, entrada.max_resultados);
 
       const todosError =
         resultado.fuentes.length > 0 &&
@@ -420,8 +499,13 @@ export function registrarHerramientas(server: McpServer): void {
         navegador_usado: resultado.navegador_usado,
         modo_navegador_usado: resultado.modo_navegador_usado,
         mercados_sin_acceso_directo: resultado.mercados_sin_acceso_directo,
+        profundidad: resultado.profundidad,
+        duracion_ms: resultado.duracion_ms,
         fuentes: resultado.fuentes,
         estadisticas: analisis.estadisticas,
+        revision_agente: revision,
+        anuncios_devueltos: analisis.anuncios.length,
+        anuncios_en_lote: resultado.anuncios.length,
         anuncios: analisis.anuncios,
         plan: resultado.plan,
         aviso: resultado.aviso,
@@ -437,6 +521,10 @@ export function registrarHerramientas(server: McpServer): void {
           fuentes: resultado.fuentes,
           mercados_sin_acceso_directo: resultado.mercados_sin_acceso_directo,
           analisis,
+          revision,
+          profundidad: resultado.profundidad,
+          duracion_ms: resultado.duracion_ms,
+          total_lote: resultado.anuncios.length,
           plan: resultado.plan,
           aviso: resultado.aviso,
         },
@@ -573,6 +661,9 @@ export function registrarHerramientas(server: McpServer): void {
         excluir_ruido: entrada.excluir_ruido,
         orden: entrada.orden,
         descartar_ids: entrada.descartar_ids,
+        aceptar_ids: entrada.aceptar_ids,
+        relevancia_minima: entrada.relevancia_minima,
+        excluir_fuera_ue: entrada.excluir_fuera_ue,
         producto: entrada.producto,
       });
 
@@ -586,9 +677,12 @@ export function registrarHerramientas(server: McpServer): void {
 
       const analisisBase = analizarMercado(resultado.anuncios, {
         producto: resultado.producto ?? undefined,
+        consultas: resultado.consultas,
+        aceptados: obtenerAceptados(),
         excluir: entrada.excluir,
         excluir_ruido: entrada.excluir_ruido,
         modalidad: entrada.modalidad,
+        ocultar_no_relevantes: entrada.relevancia_minima !== "baja",
       });
       const porClave = new Map(
         analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
@@ -596,7 +690,9 @@ export function registrarHerramientas(server: McpServer): void {
       const anunciosOrdenados = resultado.anuncios
         .map((a) => porClave.get(`${a.mercado}:${a.id}`))
         .filter((a): a is NonNullable<typeof a> => a !== undefined);
-      const analisis = { ...analisisBase, anuncios: anunciosOrdenados };
+      const analisisOrdenado = { ...analisisBase, anuncios: anunciosOrdenados };
+      const revision = construirRevisionAgente(analisisOrdenado);
+      const analisis = recortarAnalisis(analisisOrdenado, entrada.max_resultados);
 
       const payload: Record<string, unknown> = {
         busqueda_ids: resultado.busqueda_ids,
@@ -605,12 +701,15 @@ export function registrarHerramientas(server: McpServer): void {
         total_antes: resultado.total_antes,
         total_despues: resultado.total_despues,
         descartados_ocultos: resultado.descartados_ocultos,
+        ocultos_por_relevancia: resultado.ocultos_por_relevancia,
         estadisticas: analisis.estadisticas,
+        revision_agente: revision,
+        anuncios_devueltos: analisis.anuncios.length,
         anuncios: analisis.anuncios,
       };
 
       return responder(
-        formatearFiltrado(resultado, analisis, "markdown"),
+        formatearFiltrado(resultado, analisis, "markdown", revision),
         payload,
       );
     },
@@ -631,6 +730,7 @@ export function registrarHerramientas(server: McpServer): void {
       let busquedaIdsUsados: string[] = [];
       let lotesNoEncontrados: string[] = [];
       let productoContexto = entrada.producto;
+      let consultasLotes: string[] = [];
       const erroresEntrada: string[] = [];
 
       const cargarDesdeSesion =
@@ -639,13 +739,13 @@ export function registrarHerramientas(server: McpServer): void {
         entrada.anuncios.length === 0;
 
       if (cargarDesdeSesion) {
+        if (entrada.aceptar_ids?.length) aceptarAnuncios(entrada.aceptar_ids);
         const resLotes = obtenerLotes(entrada.busqueda_ids);
         busquedaIdsUsados = resLotes.lotes.map((l) => l.id);
         lotesNoEncontrados = resLotes.no_encontrados;
+        consultasLotes = consultasDeLotes(resLotes.lotes);
         if (!productoContexto && resLotes.lotes.length > 0) {
-          productoContexto =
-            resLotes.lotes.map((l) => l.producto).filter(Boolean).join(" ") ||
-            undefined;
+          productoContexto = resLotes.lotes[0]?.producto || undefined;
         }
         for (const a of resLotes.anuncios) {
           combinados.set(`${a.mercado}:${a.id}`, a);
@@ -681,8 +781,10 @@ export function registrarHerramientas(server: McpServer): void {
         );
       }
 
-      const analisis = analizarMercado(Array.from(combinados.values()), {
+      const analisisCompleto = analizarMercado(Array.from(combinados.values()), {
         producto: productoContexto,
+        consultas: entrada.producto ? [entrada.producto] : consultasLotes,
+        aceptados: obtenerAceptados(),
         presupuesto_eur: entrada.presupuesto_eur,
         precio_nuevo_eur: entrada.precio_nuevo_eur,
         modalidad: entrada.modalidad,
@@ -690,17 +792,21 @@ export function registrarHerramientas(server: McpServer): void {
         excluir: entrada.excluir,
       });
 
+      const revision = construirRevisionAgente(analisisCompleto);
+      const analisis = recortarAnalisis(analisisCompleto, entrada.max_resultados);
       const payload: Record<string, unknown> = {
         busqueda_ids: busquedaIdsUsados,
         lotes_no_encontrados: lotesNoEncontrados,
         ...(erroresEntrada.length > 0 ? { errores_entrada: erroresEntrada } : {}),
         ...analisis,
+        revision_agente: revision,
       };
 
       return responder(
         formatearAnalisis(analisis, "markdown", {
           busqueda_ids: busquedaIdsUsados,
           lotes_no_encontrados: lotesNoEncontrados,
+          revision,
         }),
         payload,
       );

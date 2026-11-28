@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import {
+  analizarMercado,
+  compararAnuncios,
+  construirRevisionAgente,
+  deducirOrigen,
+  detectarRuido,
+  evaluarRelevancia,
+  extraerGeneracion,
+  filtrarLotes,
+  guardarLote,
+  limpiarSesion,
+  ListingSchema,
+} from "../dist/core/index.js";
+import {
+  construirTareas,
+  extraerSenalesDescripcion,
+  MERCADOS_REGISTRY,
+  paginaRinde,
+} from "../dist/markets/index.js";
+import { SearchQuerySchema } from "../dist/core/index.js";
+
+const nivel = (titulo, consulta) => evaluarRelevancia(titulo, [consulta]).nivel;
+
+function anuncio(id, titulo, precio, extra = {}) {
+  return ListingSchema.parse({
+    mercado: "wallapop",
+    id,
+    url: `https://es.wallapop.com/item/x-${id}`,
+    titulo,
+    precio_eur: precio,
+    ...extra,
+  });
+}
+
+describe("relevancia (capa 1: filtro básico)", () => {
+  it("descarta rellenos sin relación y acepta títulos traducidos", () => {
+    const q = "HHKB Professional Hybrid Type-S";
+    assert.equal(nivel("Máquina de musculación BH Fitness ProAction", q), "baja");
+    assert.equal(nivel("Pala de Pádel Bullpadel Hack Hybrid", q), "baja");
+    assert.equal(nivel("PFU HHKB Professional HYBRID Type-S PD-KB800BS", q), "alta");
+    assert.equal(nivel("Teclado PFU HHKB Profesional HÍBRIDO Tipo-S Negro", q), "alta");
+  });
+
+  it("distingue modelos hermanos y variantes pegadas al modelo", () => {
+    assert.equal(nivel("Roland TR-8 Rhythm Performer", "Roland TR-8S"), "baja");
+    assert.equal(nivel("Roland TR 8S", "Roland TR-8S"), "alta");
+    assert.equal(nivel("Boîte à rythme Roland TR8S", "Roland TR-8S"), "alta");
+    assert.equal(nivel("Apple iPhone 13 Mini 128 GB", "iPhone 13 128GB"), "baja");
+    assert.equal(nivel("iPhone 13 Pro Max 128Gb Sierra Blue", "iPhone 13 128GB"), "baja");
+    assert.equal(nivel("iPhone 13 256GB azul", "iPhone 13 128GB"), "baja");
+    assert.equal(nivel("iPhone 13 Rosa", "iPhone 13 128GB"), "alta");
+    assert.equal(nivel("MacBook Air M2 16GB", "MacBook Air M1"), "baja");
+    assert.equal(nivel("Aspirador Dyson V15 Detect", "Dyson V11"), "baja");
+    assert.equal(nivel("Dyson V11 Absolute Pro", "Dyson V11"), "alta");
+    assert.equal(nivel("RTX 3080Ti 12GB", "RTX 3080"), "baja");
+    assert.equal(nivel("NVIDIA GeForce RTX 3070 Ti Founders Edition", "RTX 3080 Founders Edition"), "baja");
+  });
+
+  it("marca como dudosa lo que debe revisar el agente", () => {
+    assert.equal(nivel("Fujifilm X100VI Negra", "Fujifilm X100V"), "dudosa");
+    assert.equal(nivel("Teenage Engineering OP-1 Sampler", "Teenage Engineering OP-1 field"), "dudosa");
+    assert.equal(nivel("MSI GeForce RTX 3080 10GB", "RTX 3080 Founders Edition 10GB"), "dudosa");
+    assert.equal(nivel("Bicicleta Orbea Orca M30 Talla M (53)", "Orbea Orca talla 53"), "dudosa");
+  });
+
+  it("acepta sufijos regionales, compuestos y tallas", () => {
+    assert.equal(nivel("Seiko SKX007K2 Diver", "Seiko SKX007"), "alta");
+    assert.equal(nivel("Seiko SKX007J Japan", "Seiko SKX007"), "alta");
+    assert.equal(nivel("Gameboy Color Pikachu", "Game Boy Color Pikachu"), "alta");
+    assert.equal(nivel("Chaqueta Patagonia Retro X Negra Talla L", "Patagonia Retro-X talla M"), "baja");
+    assert.equal(nivel("Bicicleta Retro Giant Track 90s", "Patagonia Retro-X talla M"), "baja");
+    assert.equal(nivel("Patagonia Retro-X fleece talla M", "Patagonia Retro-X talla M"), "alta");
+  });
+
+  it("usa la mejor de varias consultas (traducciones)", () => {
+    const r = evaluarRelevancia("Veste polaire Patagonia", [
+      "chaqueta polar patagonia",
+      "veste polaire patagonia",
+    ]);
+    assert.equal(r.nivel, "alta");
+    assert.equal(r.consulta, "veste polaire patagonia");
+  });
+
+  it("extrae la generación declarada", () => {
+    assert.equal(extraerGeneracion("Kindle Paperwhite 6ª Generación"), "6");
+    assert.equal(extraerGeneracion("Kindle PaperWhite 10th Generation"), "10");
+    assert.equal(extraerGeneracion("Amazon Kindle Paperwhite (11 Gen) 8GB"), "11");
+    assert.equal(extraerGeneracion("Kindle paperwhite 7 generazione"), "7");
+    assert.equal(extraerGeneracion("Kindle Paperwhite 16GB"), null);
+  });
+});
+
+describe("analizarMercado con relevancia, generación y origen", () => {
+  it("excluye no relevantes de la mediana y nunca los etiqueta como chollo", () => {
+    const lista = [
+      anuncio("1", "Roland TR-8S", 500),
+      anuncio("2", "Roland TR-8S caja de ritmos", 520),
+      anuncio("3", "Roland TR-8S + decksaver", 550),
+      anuncio("4", "Roland TR-8S como nueva", 560),
+      anuncio("5", "Roland TR-8 Rhythm Performer", 300),
+      anuncio("6", "Korg Electribe 2", 280),
+    ];
+    const a = analizarMercado(lista, { producto: "Roland TR-8S" });
+    assert.equal(a.estadisticas.relevancia.baja, 2);
+    assert.equal(a.estadisticas.base_mediana, "alta");
+    assert.equal(a.estadisticas.mediana_eur, 535);
+    assert.equal(a.anuncios.length, 4, "los no relevantes se ocultan por defecto");
+    assert.ok(a.anuncios.every((x) => x.etiqueta !== "chollo" || x.relevancia !== "baja"));
+    assert.equal(a.muestra_no_relevantes.length, 2);
+
+    const todos = analizarMercado(lista, { producto: "Roland TR-8S", ocultar_no_relevantes: false });
+    const tr8 = todos.anuncios.find((x) => x.id === "5");
+    assert.equal(tr8.etiqueta, "no_relevante");
+  });
+
+  it("compara cada generación con su propia mediana", () => {
+    const lista = [
+      anuncio("a", "Kindle Paperwhite 6ª generación", 45),
+      anuncio("b", "Kindle Paperwhite 6ª generación", 55),
+      anuncio("c", "Kindle Paperwhite 11ª generación", 100),
+      anuncio("d", "Kindle Paperwhite 11ª generación", 110),
+      anuncio("e", "Kindle Paperwhite 11ª generación", 120),
+    ];
+    const a = analizarMercado(lista, { producto: "Kindle Paperwhite" });
+    assert.equal(a.estadisticas.generaciones.length, 2);
+    const vieja = a.anuncios.find((x) => x.id === "a");
+    assert.notEqual(vieja.etiqueta, "chollo", "un Kindle 6ª a 45 € no es chollo frente a los 11ª");
+    assert.ok(a.estadisticas.avisos.some((t) => t.includes("generaciones")));
+  });
+
+  it("aceptados por el agente pasan a relevancia alta", () => {
+    const lista = [anuncio("h", "LEGO Halcón Milenario UCS", 500)];
+    const sin = analizarMercado(lista, { producto: "Lego 75192 Millennium Falcon" });
+    assert.equal(sin.estadisticas.relevancia.baja + sin.estadisticas.relevancia.dudosa, 1);
+    const con = analizarMercado(lista, {
+      producto: "Lego 75192 Millennium Falcon",
+      aceptados: new Set(["wallapop:h"]),
+    });
+    assert.equal(con.anuncios[0].relevancia, "alta");
+    assert.equal(con.estadisticas.relevancia.aceptados_por_agente, 1);
+    const rev = construirRevisionAgente(sin);
+    assert.ok(rev.instrucciones.includes("aceptar_ids"));
+  });
+
+  it("resume por mercado y destaca alternativas por criterio, no solo la más barata", () => {
+    const lista = [
+      ListingSchema.parse({ mercado: "ebay", id: "1", url: "https://www.ebay.es/itm/100000001", titulo: "Roland TR-8S", precio_eur: 450, ubicacion: "Japón" }),
+      anuncio("2", "Roland TR-8S", 500),
+      ListingSchema.parse({ mercado: "cashconverters", id: "CC1", url: "https://www.cashconverters.es/es/es/segunda-mano/CC1.html", titulo: "caja ritmos roland tr-8s", precio_eur: 560, garantia: "3 años de garantía", ubicacion: "Madrid" }),
+      anuncio("4", "Roland TR-8S como nueva", 590, { estado: "Como nuevo", vendedor_valoracion: 4.9, vendedor_opiniones: 40 }),
+      anuncio("5", "Roland TR-8 Rhythm Performer", 300),
+    ];
+    const a = analizarMercado(lista, { producto: "Roland TR-8S" });
+    const criterios = a.alternativas.map((x) => x.criterio);
+    assert.equal(a.alternativas[0].criterio, "mas_barato");
+    assert.equal(a.alternativas[0].clave, "ebay:1");
+    assert.ok(a.alternativas[0].notas.some((n) => n.includes("fuera de la UE")));
+    assert.equal(a.alternativas.find((x) => x.criterio === "mas_barato_en_espana").clave, "wallapop:2");
+    assert.equal(a.alternativas.find((x) => x.criterio === "con_garantia").clave, "cashconverters:CC1");
+    assert.ok(criterios.includes("vendedor_mejor_valorado"));
+    assert.ok(!a.alternativas.some((x) => x.clave === "wallapop:5"), "nunca propone otro modelo");
+    const wallapop = a.resumen_por_mercado.find((m) => m.mercado === "wallapop");
+    assert.equal(wallapop.anuncios, 2);
+    assert.equal(wallapop.min_eur, 500);
+  });
+
+  it("deduce origen: fuera UE, UE, Canarias y España", () => {
+    assert.equal(deducirOrigen({ mercado: "ebay", ubicacion: "Japón" }).origen, "fuera_ue");
+    assert.equal(deducirOrigen({ mercado: "ebay", ubicacion: "Reino Unido" }).origen, "fuera_ue");
+    assert.equal(deducirOrigen({ mercado: "ebay", ubicacion: "Alemania" }).origen, "ue");
+    assert.equal(
+      deducirOrigen({ mercado: "milanuncios", ubicacion: "Las Palmas de Gran Canaria" }).origen,
+      "es_canarias",
+    );
+    assert.equal(deducirOrigen({ mercado: "milanuncios", ubicacion: "Sevilla" }).origen, "es");
+    assert.equal(deducirOrigen({ mercado: "vinted", ubicacion: null }).origen, null);
+  });
+});
+
+describe("ruido multilingüe y señales con negación", () => {
+  it("detecta piezas y averías en otros idiomas", () => {
+    assert.equal(detectarRuido("Aspirateur Dyson V11 en dysfonctionnement", "Dyson V11").es_ruido, true);
+    assert.equal(detectarRuido("Cepillo alfombras Dyson V11", "Dyson V11").es_ruido, true);
+    assert.equal(detectarRuido("Bloc moteur Dyson V11 original", "Dyson V11").es_ruido, true);
+    assert.equal(detectarRuido("Bracciale seiko skx007", "Seiko SKX007").es_ruido, true);
+    assert.equal(detectarRuido("Coque iPhone 13", "iPhone 13").es_ruido, true);
+    assert.equal(detectarRuido("Bicicleta Orbea Orca cuadro carbono", "Orbea Orca").es_ruido, false);
+    assert.equal(detectarRuido("Cuadro Orbea Orca frame set", "Orbea Orca").es_ruido, true);
+    assert.equal(detectarRuido("Switch OLED come nuova + custodia", "Switch OLED").es_ruido, false);
+    assert.equal(detectarRuido("Reloj pulsera hombre seiko 5", "Seiko 5").es_ruido, false);
+  });
+
+  it("señales: multilingües, sin falsos positivos por negación", () => {
+    assert.deepEqual(extraerSenalesDescripcion("No tiene ningún arañazo ni desgaste"), []);
+    assert.deepEqual(extraerSenalesDescripcion("Bluetooth sin cables restrictivos"), []);
+    assert.deepEqual(extraerSenalesDescripcion("Funciona perfecto, protocolo bluetooth"), []);
+    assert.deepEqual(extraerSenalesDescripcion("Todo funciona, sin ningún fallo"), []);
+    assert.ok(
+      extraerSenalesDescripcion("La batería no dura, para recambios").includes(
+        "Alerta: menciona daño o fallo",
+      ),
+    );
+    assert.ok(
+      extraerSenalesDescripcion("Non funziona, per ricambi").includes("Alerta: menciona daño o fallo"),
+    );
+    assert.ok(
+      extraerSenalesDescripcion("Funciona pero tiene un arañazo").includes(
+        "Menciona señales de uso o desgaste",
+      ),
+    );
+    assert.ok(
+      extraerSenalesDescripcion("Batería al 76% de salud").includes(
+        "Alerta: salud de batería baja (76 %)",
+      ),
+    );
+    assert.ok(
+      extraerSenalesDescripcion("ok", "Lo ha dado todo")[0].startsWith("Alerta: estado declarado bajo"),
+    );
+  });
+});
+
+describe("profundidad, Milanuncios y comparar", () => {
+  it("Milanuncios aplica precio y orden en la URL (una sola página)", () => {
+    const url = MERCADOS_REGISTRY.milanuncios.construirUrlBusqueda({
+      producto: "Kindle Paperwhite",
+      precio_min_eur: 45,
+      precio_max_eur: 120,
+      orden: "baratos",
+    });
+    assert.equal(
+      url,
+      "https://www.milanuncios.com/anuncios/kindle-paperwhite.htm?desde=45&hasta=120&orden=baratos",
+    );
+  });
+
+  it("pagina Vinted, eBay y Cash Converters por URL", () => {
+    const q = { producto: "switch oled" };
+    assert.ok(MERCADOS_REGISTRY.vinted.construirUrlBusqueda(q, { pagina: 3 }).includes("page=3"));
+    const ebay = MERCADOS_REGISTRY.ebay.construirUrlBusqueda(q, { pagina: 2, tamano: 150 });
+    assert.ok(ebay.includes("_pgn=2") && ebay.includes("_ipg=240"));
+    const cc = MERCADOS_REGISTRY.cashconverters.construirUrlBusqueda(q, { pagina: 2, tamano: 60 });
+    assert.ok(cc.includes("start=60") && cc.includes("sz=60"));
+  });
+
+  it("profundidad: auto por defecto y valores antiguos mapeados", () => {
+    assert.equal(SearchQuerySchema.parse({ producto: "x" }).profundidad, "auto");
+    assert.equal(SearchQuerySchema.parse({ producto: "x", profundidad: "rapida" }).profundidad, "auto");
+    assert.equal(SearchQuerySchema.parse({ producto: "x", profundidad: "normal" }).profundidad, "auto");
+    assert.equal(SearchQuerySchema.parse({ producto: "x", profundidad: "profunda" }).profundidad, "maxima");
+  });
+
+  it("modo auto: solo sigue si la página aporta anuncios relevantes", () => {
+    const control = {
+      adaptativo: true,
+      esRelevante: (t) => /tr-8s/i.test(t),
+      minimoRelevantes: 5,
+      proporcionMinima: 0.3,
+    };
+    const buenos = Array.from({ length: 8 }, (_, i) => ({ titulo: `Roland TR-8S ${i}` }));
+    const malos = Array.from({ length: 30 }, (_, i) => ({ titulo: `Pala de pádel ${i}` }));
+    assert.equal(paginaRinde(control, buenos), true);
+    assert.equal(paginaRinde(control, [...buenos.slice(0, 3), ...malos]), false);
+    assert.equal(paginaRinde(control, [...buenos, ...malos.slice(0, 10)]), true);
+    assert.equal(paginaRinde(undefined, malos), true, "sin control: sigue mientras haya nuevos");
+  });
+
+  it("planifica pasadas: las extra son condicionales", () => {
+    const base = { producto: "Roland TR-8S", precio_min_eur: 300, precio_max_eur: 800 };
+    const auto = construirTareas(SearchQuerySchema.parse(base), "wallapop", 150);
+    assert.equal(auto[0].etiqueta, "principal");
+    assert.ok(!auto[0].condicional);
+    assert.ok(auto.slice(1).every((t) => t.condicional), "orden y franjas dependen del rendimiento");
+    const profunda = construirTareas(
+      SearchQuerySchema.parse({
+        ...base,
+        profundidad: "profunda",
+        consultas_alternativas: ["Roland TR8S boîte à rythmes"],
+      }),
+      "wallapop",
+      150,
+    );
+    const etiquetas = profunda.map((t) => t.etiqueta);
+    assert.ok(etiquetas.includes("orden:baratos"));
+    assert.ok(etiquetas.includes("orden:recientes"));
+    assert.equal(etiquetas.filter((e) => e.startsWith("franja:")).length, 3);
+    assert.ok(!etiquetas.some((e) => e.startsWith("consulta:")), "alternativas solo en vinted/ebay");
+    const vinted = construirTareas(
+      SearchQuerySchema.parse({ ...base, profundidad: "profunda", consultas_alternativas: ["TR8S"] }),
+      "vinted",
+      150,
+    );
+    assert.ok(vinted.some((t) => t.etiqueta === "consulta:TR8S"));
+    const ebayDefecto = construirTareas(
+      SearchQuerySchema.parse({ ...base, profundidad: "profunda", consultas_alternativas: ["TR8S"] }),
+      "ebay",
+      150,
+    );
+    assert.equal(ebayDefecto.length, 1, "eBay: 1 sola petición por búsqueda por defecto");
+    const ebayPedido = construirTareas(
+      SearchQuerySchema.parse({
+        ...base,
+        profundidad: "profunda",
+        consultas_alternativas: ["TR8S"],
+        mercados_alternativas: ["vinted", "ebay"],
+      }),
+      "ebay",
+      150,
+    );
+    assert.ok(ebayPedido.some((t) => t.etiqueta === "consulta:TR8S"));
+    assert.equal(vinted[0].paginas, 4);
+    const milanuncios = construirTareas(SearchQuerySchema.parse({ ...base, profundidad: "profunda" }), "milanuncios", 150);
+    assert.equal(milanuncios.length, 1);
+  });
+
+  it("comparar confirma 0 € de comisión en CC/eBay/Milanuncios y envío gratis CC >= 50 €", () => {
+    const r = compararAnuncios({
+      presupuesto_eur: 100,
+      anuncios: [
+        { url: "https://www.cashconverters.es/es/es/segunda-mano/CC005_E998391_0.html", precio_eur: 76.45 },
+      ],
+    });
+    assert.equal(r.anuncios[0].coste_total_eur, 76.45);
+    assert.equal(r.anuncios[0].estado_presupuesto, "dentro");
+  });
+});
+
+describe("sesión: aceptar_ids y relevancia_minima", () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-rel-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    limpiarSesion();
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("filtra por relevancia y recuerda lo que acepta el agente", () => {
+    const lote = guardarLote(
+      [
+        anuncio("1", "Roland TR-8S", 500),
+        anuncio("2", "Roland TR-8 Rhythm Performer", 300),
+        anuncio("3", "Rolland drum machine 8S", 450),
+      ],
+      { producto: "Roland TR-8S" },
+    );
+    const def = filtrarLotes({ busqueda_ids: [lote.id] });
+    assert.equal(def.total_despues, 1);
+    assert.equal(def.ocultos_por_relevancia, 2);
+
+    const conAceptado = filtrarLotes({ busqueda_ids: [lote.id], aceptar_ids: ["wallapop:3"] });
+    assert.equal(conAceptado.total_despues, 2);
+
+    const todo = filtrarLotes({ busqueda_ids: [lote.id], relevancia_minima: "baja" });
+    assert.equal(todo.total_despues, 3);
+  });
+});

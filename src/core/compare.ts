@@ -38,6 +38,23 @@ export interface ResultadoComparacion {
   anuncios: AnuncioComparado[];
 }
 
+const MERCADOS_SIN_COMISION_COMPRADOR: ReadonlySet<Mercado> = new Set([
+  "cashconverters",
+  "ebay",
+  "milanuncios",
+]);
+
+function mercadoDesdeUrl(url: string): Mercado | undefined {
+  if (!URL.canParse(url)) return undefined;
+  const host = new URL(url).hostname.toLowerCase();
+  if (host.endsWith("wallapop.com")) return "wallapop";
+  if (host.endsWith("vinted.es")) return "vinted";
+  if (host.endsWith("milanuncios.com")) return "milanuncios";
+  if (host.endsWith("ebay.es")) return "ebay";
+  if (host.endsWith("cashconverters.es")) return "cashconverters";
+  return undefined;
+}
+
 export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
   const {
     anuncios,
@@ -52,10 +69,31 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
   const precioNuevoCents =
     precio_nuevo_eur === undefined ? null : aCentimos(precio_nuevo_eur);
 
-  const comparacion: AnuncioComparado[] = anuncios.map((anuncio) => {
+  const comparacion: AnuncioComparado[] = anuncios.map((anuncioEntrada) => {
+    const anuncio = {
+      ...anuncioEntrada,
+      mercado: anuncioEntrada.mercado ?? mercadoDesdeUrl(anuncioEntrada.url),
+    };
     const precio_eur = anuncio.precio_eur ?? null;
-    const envio_eur = anuncio.envio_eur ?? null;
-    const comisiones_eur = anuncio.comisiones_eur ?? null;
+    // Importes que la política de la plataforma deja confirmados aunque el agente no los pase:
+    // sin comisión al comprador en Cash Converters, eBay y Milanuncios; envío gratis en
+    // Cash Converters >= 50 €; y 0 € de envío/comisión en recogida.
+    const politica =
+      precio_eur !== null && anuncio.mercado
+        ? calcularCosteEfectivo(
+            { mercado: anuncio.mercado, precio_eur, envio_eur: null, comisiones_eur: null },
+            modalidad,
+          )
+        : null;
+    const envio_eur =
+      anuncio.envio_eur ??
+      (politica && !politica.envio_pendiente_confirmar ? politica.envio_confirmado_eur : null);
+    const comisiones_eur =
+      anuncio.comisiones_eur ??
+      (anuncio.mercado &&
+      (modalidad === "recogida" || MERCADOS_SIN_COMISION_COMPRADOR.has(anuncio.mercado))
+        ? 0
+        : null);
 
     const importes = [precio_eur, envio_eur, comisiones_eur];
     const conocidos = importes.filter((v): v is number => v !== null);
