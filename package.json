@@ -1,0 +1,18 @@
+{
+  "name": "mercadillo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "mercadillo": "./src/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  }
+}
