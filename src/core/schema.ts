@@ -1,0 +1,318 @@
+import * as z from "zod/v4";
+
+export const MERCADOS = [
+  "wallapop",
+  "vinted",
+  "milanuncios",
+  "ebay",
+  "cashconverters",
+] as const;
+
+export type Mercado = (typeof MERCADOS)[number];
+export const MercadoSchema = z.enum(MERCADOS);
+
+export const ORDENES = ["relevancia", "recientes", "baratos"] as const;
+export type OrdenBusqueda = (typeof ORDENES)[number];
+export const OrdenBusquedaSchema = z.enum(ORDENES);
+
+export const MODALIDADES = ["envio", "recogida"] as const;
+export type ModalidadCompra = (typeof MODALIDADES)[number];
+export const ModalidadCompraSchema = z.enum(MODALIDADES);
+
+export const MODOS_NAVEGADOR = [
+  "auto",
+  "headless",
+  "minimizado",
+  "visible",
+] as const;
+export type ModoNavegador = (typeof MODOS_NAVEGADOR)[number];
+export const ModoNavegadorSchema = z.enum(MODOS_NAVEGADOR);
+
+export const FUENTES_DATOS = [
+  "directo",
+  "navegador",
+  "searxng",
+  "manual",
+] as const;
+export type FuenteDatos = (typeof FUENTES_DATOS)[number];
+export const FuenteDatosSchema = z.enum(FUENTES_DATOS);
+
+export const ETIQUETAS_PRECIO = [
+  "chollo",
+  "buen_precio",
+  "en_mercado",
+  "caro",
+  "sospechoso",
+  "sin_precio",
+] as const;
+export type EtiquetaPrecio = (typeof ETIQUETAS_PRECIO)[number];
+export const EtiquetaPrecioSchema = z.enum(ETIQUETAS_PRECIO);
+
+export const ESTADOS_PRESUPUESTO = [
+  "dentro",
+  "fuera",
+  "por_confirmar",
+] as const;
+export type EstadoPresupuesto = (typeof ESTADOS_PRESUPUESTO)[number];
+
+/**
+ * Importe en euros con hasta dos decimales.
+ * Evita usar multipleOf(0.01) para prevenir falsos negativos IEEE-754 en JSON Schema.
+ */
+export const ImporteEurSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(1_000_000)
+  .refine(
+    (v) => Math.abs(Math.round(v * 100) - v * 100) < 1e-6,
+    "El importe en euros admite como máximo dos decimales",
+  );
+
+/**
+ * URL HTTPS segura (sin credenciales ni esquemas inseguros).
+ */
+export const HttpsUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine((v) => {
+    if (!URL.canParse(v)) return false;
+    const u = new URL(v);
+    return u.protocol === "https:" && !u.username && !u.password;
+  }, "Usa una URL HTTPS válida");
+
+export const ListingSchema = z.object({
+  mercado: MercadoSchema,
+  id: z.string().trim().min(1).max(200),
+  url: z.string().trim().min(1).max(2048),
+  titulo: z.string().trim().min(1).max(300),
+  precio_eur: ImporteEurSchema.nullable().default(null),
+  envio_eur: ImporteEurSchema.nullable().default(null),
+  comisiones_eur: ImporteEurSchema.nullable().default(null),
+  envio_disponible: z.boolean().nullable().default(null),
+  estado: z.string().trim().min(1).max(120).nullable().default(null),
+  ubicacion: z.string().trim().min(1).max(120).nullable().default(null),
+  fecha_publicacion: z.string().trim().min(1).max(80).nullable().default(null),
+  vendedor: z.string().trim().min(1).max(120).nullable().default(null),
+  descripcion: z.string().trim().min(1).max(4000).nullable().default(null),
+  imagen_url: HttpsUrlSchema.nullable().default(null),
+  imagenes: z.array(HttpsUrlSchema).max(20).default([]),
+  reservado: z.boolean().nullable().default(null),
+  vendedor_valoracion: z
+    .number()
+    .finite()
+    .min(0)
+    .max(5)
+    .nullable()
+    .default(null),
+  vendedor_opiniones: z.int().min(0).nullable().default(null),
+  garantia: z.string().trim().min(1).max(120).nullable().default(null),
+  fuente_datos: FuenteDatosSchema.default("manual"),
+});
+
+export type Listing = z.infer<typeof ListingSchema>;
+export type ListingInput = z.input<typeof ListingSchema>;
+
+export const SearchQuerySchema = z
+  .object({
+    producto: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .describe("Nombre, marca o modelo del artículo a buscar"),
+    mercados: z
+      .array(MercadoSchema)
+      .min(1)
+      .max(MERCADOS.length)
+      .optional()
+      .describe("Lista de plataformas a consultar; si se omite, usa todas"),
+    precio_min_eur: ImporteEurSchema.optional().describe(
+      "Precio mínimo del artículo en euros (útil para evitar accesorios)",
+    ),
+    precio_max_eur: ImporteEurSchema.optional().describe(
+      "Precio máximo del artículo en euros",
+    ),
+    localidad: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .optional()
+      .describe("Ciudad o provincia para filtrar búsquedas"),
+    orden: OrdenBusquedaSchema.optional().describe(
+      "Orden deseado: relevancia, recientes o baratos",
+    ),
+    excluir: z
+      .array(z.string().trim().min(1).max(60))
+      .max(30)
+      .optional()
+      .describe("Palabras a excluir de la búsqueda y resultados"),
+    limite_por_mercado: z
+      .int()
+      .min(1)
+      .max(30)
+      .optional()
+      .describe("Máximo de resultados por plataforma"),
+    usar_navegador: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Permitir usar el navegador local del sistema (Chrome/Edge) en mercados sin HTML público directo",
+      ),
+    modo_navegador: ModoNavegadorSchema.default("auto").describe(
+      "Modo de ejecución del navegador local: auto (headless para Vinted, minimizado para Wallapop/eBay), headless, minimizado o visible",
+    ),
+  })
+  .refine(
+    (q) =>
+      q.precio_min_eur === undefined ||
+      q.precio_max_eur === undefined ||
+      q.precio_min_eur <= q.precio_max_eur,
+    {
+      message: "precio_min_eur no puede ser mayor que precio_max_eur",
+      path: ["precio_min_eur"],
+    },
+  );
+
+export type SearchQuery = z.input<typeof SearchQuerySchema>;
+export type SearchQueryParsed = z.infer<typeof SearchQuerySchema>;
+
+export const InspectInputSchema = z.object({
+  url: HttpsUrlSchema.describe("URL HTTPS del anuncio a inspeccionar en detalle"),
+  incluir_imagenes: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Si es true, descarga y adjunta fotos del anuncio (respetando límites seguros de tamaño)",
+    ),
+  max_imagenes: z
+    .int()
+    .min(1)
+    .max(4)
+    .default(3)
+    .describe("Número máximo de imágenes a adjuntar (1 a 4)"),
+  usar_navegador: z
+    .boolean()
+    .default(true)
+    .describe(
+      "Permitir usar el navegador local del sistema (Chrome/Edge) en mercados sin HTML directo",
+    ),
+  modo_navegador: ModoNavegadorSchema.default("auto").describe(
+    "Modo de ejecución del navegador local: auto, headless, minimizado o visible",
+  ),
+});
+
+export type InspectInput = z.input<typeof InspectInputSchema>;
+export type InspectInputParsed = z.infer<typeof InspectInputSchema>;
+
+export const CompareListingItemSchema = z.object({
+  mercado: MercadoSchema.optional(),
+  id: z.string().trim().min(1).max(200).optional(),
+  url: z.string().trim().min(1).max(2048),
+  titulo: z.string().trim().min(1).max(300).nullish(),
+  precio_eur: ImporteEurSchema.nullish(),
+  envio_eur: ImporteEurSchema.nullish().describe(
+    "0 si es gratuito o hay recogida. Null si falta confirmarlo en el anuncio",
+  ),
+  comisiones_eur: ImporteEurSchema.nullish().describe(
+    "0 si está confirmado que no las hay. Null si se desconocen",
+  ),
+  envio_disponible: z.boolean().nullish(),
+});
+
+export type CompareListingItem = z.infer<typeof CompareListingItemSchema>;
+
+export const CompareInputSchema = z.object({
+  anuncios: z.array(CompareListingItemSchema).min(1).max(100),
+  presupuesto_eur: ImporteEurSchema.optional().describe(
+    "Presupuesto total máximo en euros",
+  ),
+  precio_nuevo_eur: ImporteEurSchema.optional().describe(
+    "Precio de referencia nuevo comparable en euros",
+  ),
+  modalidad: ModalidadCompraSchema.optional()
+    .default("envio")
+    .describe(
+      "Modalidad de compra: envio (aplica comisión de plataforma, sin inventar envío) o recogida (0 € envío/comisión)",
+    ),
+  incluir_estimacion: z
+    .boolean()
+    .optional()
+    .default(true)
+    .describe(
+      "Si es true, añade comisión de plataforma orientativa cuando falte (sin inventar gastos de envío)",
+    ),
+});
+
+export type CompareInput = z.input<typeof CompareInputSchema>;
+export type CompareInputParsed = z.infer<typeof CompareInputSchema>;
+
+export const FilterInputSchema = z
+  .object({
+    busqueda_ids: z
+      .array(z.string().trim().min(1).max(40))
+      .max(20)
+      .default([])
+      .describe(
+        "IDs de lotes de sesión (ej. ['b1', 'b2']). Si se omite o está vacío, usa el lote más reciente",
+      ),
+    incluir: z
+      .array(z.string().trim().min(1).max(60))
+      .max(20)
+      .optional()
+      .describe("Palabras que deben aparecer en el título o descripción"),
+    excluir: z
+      .array(z.string().trim().min(1).max(60))
+      .max(30)
+      .optional()
+      .describe("Palabras que descartan el anuncio"),
+    mercados: z
+      .array(MercadoSchema)
+      .min(1)
+      .max(MERCADOS.length)
+      .optional()
+      .describe("Filtrar a una o varias plataformas concretas"),
+    precio_min_eur: ImporteEurSchema.optional(),
+    precio_max_eur: ImporteEurSchema.optional(),
+    solo_con_precio: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("Excluir anuncios sin precio detectado"),
+    excluir_ruido: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("Excluir accesorios, cajas vacías o artículos rotos"),
+    orden: OrdenBusquedaSchema.optional().describe(
+      "Orden de salida: relevancia, recientes o baratos",
+    ),
+    descartar_ids: z
+      .array(z.string().trim().min(1).max(2048))
+      .max(100)
+      .optional()
+      .describe("URLs o IDs de anuncios a descartar en la sesión"),
+    producto: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Contexto del producto para la detección de ruido"),
+  })
+  .refine(
+    (f) =>
+      f.precio_min_eur === undefined ||
+      f.precio_max_eur === undefined ||
+      f.precio_min_eur <= f.precio_max_eur,
+    {
+      message: "precio_min_eur no puede ser mayor que precio_max_eur",
+      path: ["precio_min_eur"],
+    },
+  );
+
+export type FilterInput = z.input<typeof FilterInputSchema>;
+export type FilterInputParsed = z.infer<typeof FilterInputSchema>;

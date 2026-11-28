@@ -1,0 +1,535 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  FilterInputSchema,
+  ListingSchema,
+  type FilterInput,
+  type Listing,
+  type ListingInput,
+  type Mercado,
+  type SearchQuery,
+} from "./schema.js";
+import { esPosibleRuido, normalizarTexto } from "./scoring.js";
+
+export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
+export const MAX_LOTES_SESION = 20;
+
+export interface LoteSesion {
+  id: string;
+  producto: string;
+  mercados: Mercado[];
+  consulta?: Partial<SearchQuery>;
+  creado_en: string;
+  expira_en: string;
+  anuncios: Listing[];
+}
+
+export interface ResumenLote {
+  id: string;
+  producto: string;
+  mercados: Mercado[];
+  total_anuncios: number;
+  creado_en: string;
+  expira_en: string;
+}
+
+interface ArchivoSesion {
+  version: 1;
+  siguiente_id: number;
+  descartados: string[];
+  lotes: LoteSesion[];
+}
+
+interface CacheMemoria {
+  ruta: string;
+  mtimeMs: number;
+  siguienteId: number;
+  descartados: Set<string>;
+  lotes: Map<string, LoteSesion>;
+}
+
+let cacheMemoria: CacheMemoria | null = null;
+
+export function obtenerRutaSesion(): string {
+  const override = process.env.MERCADILLO_SESSION_FILE?.trim();
+  if (override) return override;
+  return path.join(os.homedir(), ".mercadillo", "sesion.json");
+}
+
+function obtenerTtlMs(): number {
+  const envTtl = process.env.MERCADILLO_SESSION_TTL_MS;
+  if (envTtl) {
+    const parsed = Number(envTtl);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return SESSION_TTL_MS;
+}
+
+function crearCacheVacia(ruta: string): CacheMemoria {
+  return {
+    ruta,
+    mtimeMs: 0,
+    siguienteId: 1,
+    descartados: new Set<string>(),
+    lotes: new Map<string, LoteSesion>(),
+  };
+}
+
+function purgarExpirados(cache: CacheMemoria, ahoraMs: number): boolean {
+  let cambio = false;
+  for (const [id, lote] of cache.lotes.entries()) {
+    const expiraMs = Date.parse(lote.expira_en);
+    if (!Number.isFinite(expiraMs) || expiraMs <= ahoraMs) {
+      cache.lotes.delete(id);
+      cambio = true;
+    }
+  }
+  while (cache.lotes.size > MAX_LOTES_SESION) {
+    const masAntiguo = cache.lotes.keys().next().value;
+    if (masAntiguo === undefined) break;
+    cache.lotes.delete(masAntiguo);
+    cambio = true;
+  }
+  return cambio;
+}
+
+function cargarEstado(ahoraMs: number = Date.now()): CacheMemoria {
+  const ruta = obtenerRutaSesion();
+
+  let mtimeMs = 0;
+  let existeArchivo = false;
+  try {
+    const stat = fs.statSync(ruta);
+    mtimeMs = stat.mtimeMs;
+    existeArchivo = true;
+  } catch {
+    existeArchivo = false;
+  }
+
+  if (
+    cacheMemoria &&
+    cacheMemoria.ruta === ruta &&
+    ((!existeArchivo && cacheMemoria.mtimeMs === 0) ||
+      (existeArchivo && cacheMemoria.mtimeMs === mtimeMs))
+  ) {
+    if (purgarExpirados(cacheMemoria, ahoraMs) && existeArchivo) {
+      guardarEstadoEnDisco(cacheMemoria);
+    }
+    return cacheMemoria;
+  }
+
+  const cache = crearCacheVacia(ruta);
+  if (existeArchivo) {
+    try {
+      const contenido = fs.readFileSync(ruta, "utf8");
+      const parsed = JSON.parse(contenido) as Partial<ArchivoSesion>;
+      if (typeof parsed.siguiente_id === "number" && parsed.siguiente_id >= 1) {
+        cache.siguienteId = Math.floor(parsed.siguiente_id);
+      }
+      if (Array.isArray(parsed.descartados)) {
+        for (const item of parsed.descartados) {
+          if (typeof item === "string" && item.trim()) {
+            cache.descartados.add(item.trim());
+          }
+        }
+      }
+      if (Array.isArray(parsed.lotes)) {
+        for (const lote of parsed.lotes) {
+          if (!lote || typeof lote.id !== "string") continue;
+          const anunciosValidos: Listing[] = [];
+          if (Array.isArray(lote.anuncios)) {
+            for (const raw of lote.anuncios) {
+              const res = ListingSchema.safeParse(raw);
+              if (res.success) anunciosValidos.push(res.data);
+            }
+          }
+          cache.lotes.set(lote.id, {
+            id: lote.id,
+            producto: typeof lote.producto === "string" ? lote.producto : "",
+            mercados: Array.isArray(lote.mercados) ? lote.mercados : [],
+            consulta: lote.consulta,
+            creado_en:
+              typeof lote.creado_en === "string"
+                ? lote.creado_en
+                : new Date(0).toISOString(),
+            expira_en:
+              typeof lote.expira_en === "string"
+                ? lote.expira_en
+                : new Date(0).toISOString(),
+            anuncios: anunciosValidos,
+          });
+        }
+      }
+      cache.mtimeMs = mtimeMs;
+    } catch {
+      // Archivo corrupto o inaccesible: empezamos limpio sin romper la ejecución.
+    }
+  }
+
+  const purgado = purgarExpirados(cache, ahoraMs);
+  cacheMemoria = cache;
+  if (purgado && existeArchivo) {
+    guardarEstadoEnDisco(cache);
+  }
+  return cache;
+}
+
+function guardarEstadoEnDisco(cache: CacheMemoria): void {
+  const payload: ArchivoSesion = {
+    version: 1,
+    siguiente_id: cache.siguienteId,
+    descartados: Array.from(cache.descartados),
+    lotes: Array.from(cache.lotes.values()),
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const dir = path.dirname(cache.ruta);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const tmpPath = `${cache.ruta}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, json, "utf8");
+    fs.renameSync(tmpPath, cache.ruta);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    fs.writeFileSync(cache.ruta, json, "utf8");
+  }
+
+  try {
+    cache.mtimeMs = fs.statSync(cache.ruta).mtimeMs;
+  } catch {
+    cache.mtimeMs = Date.now();
+  }
+}
+
+function claveAnuncio(anuncio: Pick<Listing, "mercado" | "id">): string {
+  return `${anuncio.mercado}:${anuncio.id}`;
+}
+
+function estaDescartado(anuncio: Listing, descartados: Set<string>): boolean {
+  if (descartados.size === 0) return false;
+  return (
+    descartados.has(anuncio.url) ||
+    descartados.has(anuncio.id) ||
+    descartados.has(claveAnuncio(anuncio))
+  );
+}
+
+function deduplicarAnuncios(anuncios: Listing[]): Listing[] {
+  const vistos = new Map<string, Listing>();
+  for (const anuncio of anuncios) {
+    const clave = claveAnuncio(anuncio);
+    const existente = vistos.get(clave);
+    if (!existente) {
+      vistos.set(clave, anuncio);
+    } else {
+      const imagenesCombinadas = Array.from(
+        new Set([...(existente.imagenes ?? []), ...(anuncio.imagenes ?? [])]),
+      ).slice(0, 20);
+      // Conserva campos no nulos si el nuevo anuncio aporta más información.
+      vistos.set(clave, {
+        ...existente,
+        precio_eur: anuncio.precio_eur ?? existente.precio_eur,
+        envio_eur: anuncio.envio_eur ?? existente.envio_eur,
+        comisiones_eur: anuncio.comisiones_eur ?? existente.comisiones_eur,
+        envio_disponible:
+          anuncio.envio_disponible ?? existente.envio_disponible,
+        estado: anuncio.estado ?? existente.estado,
+        ubicacion: anuncio.ubicacion ?? existente.ubicacion,
+        fecha_publicacion:
+          anuncio.fecha_publicacion ?? existente.fecha_publicacion,
+        vendedor: anuncio.vendedor ?? existente.vendedor,
+        descripcion: anuncio.descripcion ?? existente.descripcion,
+        imagen_url: anuncio.imagen_url ?? existente.imagen_url,
+        imagenes: imagenesCombinadas,
+        reservado: anuncio.reservado ?? existente.reservado,
+        vendedor_valoracion:
+          anuncio.vendedor_valoracion ?? existente.vendedor_valoracion,
+        vendedor_opiniones:
+          anuncio.vendedor_opiniones ?? existente.vendedor_opiniones,
+        garantia: anuncio.garantia ?? existente.garantia,
+      });
+    }
+  }
+  return Array.from(vistos.values());
+}
+
+export interface GuardarLoteMeta {
+  producto: string;
+  mercados?: Mercado[];
+  consulta?: Partial<SearchQuery>;
+  ttl_ms?: number;
+}
+
+export function guardarLote(
+  anuncios: ListingInput[],
+  meta: GuardarLoteMeta,
+): LoteSesion {
+  const ahoraMs = Date.now();
+  const cache = cargarEstado(ahoraMs);
+  const validados = deduplicarAnuncios(
+    anuncios.map((item) => ListingSchema.parse(item)),
+  );
+  const id = `b${cache.siguienteId}`;
+  cache.siguienteId += 1;
+
+  const mercadosDetectados = Array.from(
+    new Set(
+      meta.mercados?.length
+        ? meta.mercados
+        : validados.map((a) => a.mercado),
+    ),
+  );
+
+  const ttlMs = meta.ttl_ms ?? obtenerTtlMs();
+  const lote: LoteSesion = {
+    id,
+    producto: meta.producto,
+    mercados: mercadosDetectados,
+    consulta: meta.consulta,
+    creado_en: new Date(ahoraMs).toISOString(),
+    expira_en: new Date(ahoraMs + ttlMs).toISOString(),
+    anuncios: validados,
+  };
+
+  cache.lotes.set(id, lote);
+  purgarExpirados(cache, ahoraMs);
+  guardarEstadoEnDisco(cache);
+  return lote;
+}
+
+export interface ObtenerLotesResultado {
+  lotes: LoteSesion[];
+  anuncios: Listing[];
+  no_encontrados: string[];
+  descartados_ocultos: number;
+}
+
+export function obtenerLotes(
+  busquedaIds?: string[],
+  opciones: { incluir_descartados?: boolean; ahora_ms?: number } = {},
+): ObtenerLotesResultado {
+  const cache = cargarEstado(opciones.ahora_ms ?? Date.now());
+  const incluirDescartados = opciones.incluir_descartados ?? false;
+
+  const idsSolicitados =
+    busquedaIds && busquedaIds.length > 0
+      ? busquedaIds
+      : (() => {
+          const todos = Array.from(cache.lotes.keys());
+          return todos.length > 0 ? [todos[todos.length - 1]] : [];
+        })();
+
+  const lotes: LoteSesion[] = [];
+  const noEncontrados: string[] = [];
+  const combinados: Listing[] = [];
+
+  for (const id of idsSolicitados) {
+    const lote = cache.lotes.get(id);
+    if (!lote) {
+      noEncontrados.push(id);
+      continue;
+    }
+    lotes.push(lote);
+    combinados.push(...lote.anuncios);
+  }
+
+  const dedup = deduplicarAnuncios(combinados);
+  let descartadosOcultos = 0;
+  const anuncios = incluirDescartados
+    ? dedup
+    : dedup.filter((a) => {
+        if (estaDescartado(a, cache.descartados)) {
+          descartadosOcultos += 1;
+          return false;
+        }
+        return true;
+      });
+
+  return {
+    lotes,
+    anuncios,
+    no_encontrados: noEncontrados,
+    descartados_ocultos: descartadosOcultos,
+  };
+}
+
+export interface ListarLotesResultado {
+  lotes: ResumenLote[];
+  descartados: string[];
+  ruta_sesion: string;
+}
+
+export function listarLotes(ahoraMs?: number): ListarLotesResultado {
+  const cache = cargarEstado(ahoraMs ?? Date.now());
+  const lotes: ResumenLote[] = Array.from(cache.lotes.values()).map((lote) => ({
+    id: lote.id,
+    producto: lote.producto,
+    mercados: lote.mercados,
+    total_anuncios: lote.anuncios.length,
+    creado_en: lote.creado_en,
+    expira_en: lote.expira_en,
+  }));
+  return {
+    lotes,
+    descartados: Array.from(cache.descartados),
+    ruta_sesion: cache.ruta,
+  };
+}
+
+export function descartarAnuncios(
+  claves: string[],
+): { descartados: string[]; anadidos: number } {
+  const cache = cargarEstado(Date.now());
+  let anadidos = 0;
+  for (const raw of claves) {
+    const clave = raw.trim();
+    if (!clave) continue;
+    if (!cache.descartados.has(clave)) {
+      cache.descartados.add(clave);
+      anadidos += 1;
+    }
+  }
+  if (anadidos > 0) {
+    guardarEstadoEnDisco(cache);
+  }
+  return {
+    descartados: Array.from(cache.descartados),
+    anadidos,
+  };
+}
+
+export function limpiarSesion(): { eliminados: number; ruta_sesion: string } {
+  const ruta = obtenerRutaSesion();
+  const cache = cargarEstado(Date.now());
+  const eliminados = cache.lotes.size;
+  cacheMemoria = crearCacheVacia(ruta);
+  try {
+    if (fs.existsSync(ruta)) {
+      fs.unlinkSync(ruta);
+    }
+  } catch {
+    // Si no se puede borrar el archivo, sobrescribimos vacío.
+    guardarEstadoEnDisco(cacheMemoria);
+  }
+  return { eliminados, ruta_sesion: ruta };
+}
+
+export interface ResultadoFiltrado {
+  busqueda_ids: string[];
+  lotes_no_encontrados: string[];
+  producto: string | null;
+  total_antes: number;
+  total_despues: number;
+  descartados_ocultos: number;
+  anuncios: Listing[];
+}
+
+export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
+  const filtros = FilterInputSchema.parse(entrada);
+
+  if (filtros.descartar_ids?.length) {
+    descartarAnuncios(filtros.descartar_ids);
+  }
+
+  const { lotes, anuncios, no_encontrados, descartados_ocultos } = obtenerLotes(
+    filtros.busqueda_ids,
+  );
+
+  const productoContexto =
+    filtros.producto ??
+    (lotes.length > 0
+      ? lotes.map((l) => l.producto).filter(Boolean).join(" ")
+      : undefined);
+
+  const mercadosSet = filtros.mercados ? new Set(filtros.mercados) : null;
+  const incluirNorm = (filtros.incluir ?? [])
+    .map(normalizarTexto)
+    .filter(Boolean);
+  const excluirNorm = (filtros.excluir ?? [])
+    .map(normalizarTexto)
+    .filter(Boolean);
+
+  let filtrados = anuncios.filter((anuncio) => {
+    if (mercadosSet && !mercadosSet.has(anuncio.mercado)) return false;
+
+    if (filtros.solo_con_precio && anuncio.precio_eur === null) return false;
+
+    if (filtros.precio_min_eur !== undefined) {
+      if (
+        anuncio.precio_eur === null ||
+        anuncio.precio_eur < filtros.precio_min_eur
+      ) {
+        return false;
+      }
+    }
+
+    if (filtros.precio_max_eur !== undefined) {
+      if (
+        anuncio.precio_eur === null ||
+        anuncio.precio_eur > filtros.precio_max_eur
+      ) {
+        return false;
+      }
+    }
+
+    const textoBuscable = normalizarTexto(
+      [anuncio.titulo, anuncio.descripcion, anuncio.ubicacion, anuncio.estado]
+        .filter(Boolean)
+        .join(" "),
+    );
+
+    if (incluirNorm.length > 0) {
+      for (const term of incluirNorm) {
+        if (!textoBuscable.includes(term)) return false;
+      }
+    }
+
+    if (excluirNorm.length > 0) {
+      for (const term of excluirNorm) {
+        if (textoBuscable.includes(term)) return false;
+      }
+    }
+
+    if (filtros.excluir_ruido) {
+      if (esPosibleRuido(anuncio.titulo, productoContexto, filtros.excluir)) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
+  if (filtros.orden === "baratos") {
+    filtrados = [...filtrados].sort((a, b) => {
+      const porPrecio =
+        Number(a.precio_eur === null) - Number(b.precio_eur === null);
+      if (porPrecio !== 0) return porPrecio;
+      return (a.precio_eur ?? Infinity) - (b.precio_eur ?? Infinity);
+    });
+  } else if (filtros.orden === "recientes") {
+    filtrados = [...filtrados].sort((a, b) => {
+      const tA = a.fecha_publicacion ? Date.parse(a.fecha_publicacion) : NaN;
+      const tB = b.fecha_publicacion ? Date.parse(b.fecha_publicacion) : NaN;
+      const validoA = Number.isFinite(tA);
+      const validoB = Number.isFinite(tB);
+      if (validoA !== validoB) return Number(validoB) - Number(validoA);
+      if (validoA && validoB) return tB - tA;
+      return 0;
+    });
+  }
+
+  return {
+    busqueda_ids: lotes.map((l) => l.id),
+    lotes_no_encontrados: no_encontrados,
+    producto: productoContexto ?? null,
+    total_antes: anuncios.length,
+    total_despues: filtrados.length,
+    descartados_ocultos,
+    anuncios: filtrados,
+  };
+}

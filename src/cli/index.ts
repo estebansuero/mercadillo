@@ -1,0 +1,795 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import { parseArgs } from "node:util";
+import { ZodError } from "zod/v4";
+import {
+  analizarMercado,
+  compararAnuncios,
+  descartarAnuncios,
+  estimarCostePlataforma,
+  filtrarLotes,
+  guardarLote,
+  ImporteEurSchema,
+  limpiarSesion,
+  listarLotes,
+  ListingSchema,
+  MERCADOS,
+  MercadoSchema,
+  MODALIDADES,
+  ModalidadCompraSchema,
+  MODOS_NAVEGADOR,
+  ModoNavegadorSchema,
+  obtenerLotes,
+  ORDENES,
+  OrdenBusquedaSchema,
+  type CompareInput,
+  type CompareListingItem,
+  type Listing,
+  type Mercado,
+  type ModalidadCompra,
+  type ModoNavegador,
+  type OrdenBusqueda,
+  type SearchQuery,
+} from "../core/index.js";
+import {
+  buscarEnFuentes,
+  identificarAnuncio,
+  inspeccionarAnuncio,
+  prepararBusqueda,
+  probarSaludFuentes,
+} from "../markets/index.js";
+import {
+  FORMATOS_SALIDA,
+  formatearAnalisis,
+  formatearBusqueda,
+  formatearComparacion,
+  formatearEstimacion,
+  formatearFiltrado,
+  formatearInspeccion,
+  formatearPlan,
+  formatearSalud,
+  formatearSesion,
+  type FormatoSalida,
+} from "./formatters.js";
+
+function leerVersion(): string {
+  try {
+    const raw = fs.readFileSync(
+      new URL("../../package.json", import.meta.url),
+      "utf8",
+    );
+    const pkg = JSON.parse(raw) as { version?: unknown };
+    return typeof pkg.version === "string" ? pkg.version : "0.2.0";
+  } catch {
+    return "0.2.0";
+  }
+}
+
+const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MCP agent-first, 100 % gratuito, sin API keys)
+
+Uso
+  mercadillo preparar "producto" [filtros] [--format json|markdown]
+  mercadillo buscar "producto" [filtros] [--limite N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--orden baratos|recientes|relevancia] [--modalidad envio|recogida] [--format json|markdown]
+  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--producto X] [--format json|markdown]
+  mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
+  mercadillo estimar <mercado> <precio> [--modalidad envio|recogida] [--format json|markdown]
+  mercadillo descartar <url_o_id...> [--format json|markdown]
+  mercadillo sesion [list|clear] [--format json|markdown]
+  mercadillo doctor [--format json|markdown]
+  mercadillo mcp
+
+Filtros de búsqueda (preparar, buscar)
+  --min N              Precio mínimo en euros (ayuda a evitar accesorios)
+  --max N              Precio máximo en euros
+  --orden O            ${ORDENES.join(" | ")}
+  --localidad X        Ciudad o provincia
+  --excluir a,b        Palabras a excluir (separadas por comas o repitiendo la opción)
+  --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
+  --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)
+  --modo-navegador M   ${MODOS_NAVEGADOR.join(" | ")} (por defecto: auto; env: MERCADILLO_NAVEGADOR_MODO)
+  --format F           ${FORMATOS_SALIDA.join(" | ")} (por defecto: json)
+
+Arquitectura (5 de 5 mercados en vivo sin API keys)
+  - HTTP directo gratuito: Milanuncios y Cash Converters.
+  - Navegador local (Chrome/Edge vía puppeteer-core, sin descargar Chromium): Wallapop y eBay (auto-minimizado en escritorio), Vinted (headless silencioso).
+  - Respaldo opcional gratuito: SEARXNG_URL. Sin API keys.
+  - Sesión persistente 24 h en ~/.mercadillo/sesion.json (override: MERCADILLO_SESSION_FILE).
+  - Envío honesto en 2 pasos: nunca inventa medias de envío; confirma el envío real con "inspeccionar".`;
+
+function parsearNumero(
+  valor: string | undefined,
+  nombre: string,
+  entero = false,
+): number | undefined {
+  if (valor === undefined) return undefined;
+  const limpio = valor.trim();
+  const patron = entero ? /^\d+$/ : /^\d+(?:[.,]\d{1,2})?$/;
+  if (!patron.test(limpio)) {
+    throw new Error(
+      `El valor de --${nombre} debe ser un número ${entero ? "entero " : ""}válido.`,
+    );
+  }
+  return Number(limpio.replace(",", "."));
+}
+
+function parsearLista(valores: string[] | undefined): string[] | undefined {
+  if (!valores || valores.length === 0) return undefined;
+  const items = valores
+    .flatMap((v) => v.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 ? Array.from(new Set(items)) : undefined;
+}
+
+function parsearMercados(valores: string[] | undefined): Mercado[] | undefined {
+  const lista = parsearLista(valores);
+  if (!lista) return undefined;
+  return lista.map((m) => MercadoSchema.parse(m.toLowerCase()));
+}
+
+function parsearFormato(valor: string | undefined): FormatoSalida {
+  if (!valor) return "json";
+  const norm = valor.trim().toLowerCase();
+  if ((FORMATOS_SALIDA as readonly string[]).includes(norm)) {
+    return norm as FormatoSalida;
+  }
+  throw new Error(
+    `Formato no válido: "${valor}". Usa uno de: ${FORMATOS_SALIDA.join(", ")}.`,
+  );
+}
+
+function parsearModalidad(valor: string | undefined): ModalidadCompra {
+  if (!valor) return "envio";
+  return ModalidadCompraSchema.parse(valor.trim().toLowerCase());
+}
+
+function parsearOrden(valor: string | undefined): OrdenBusqueda | undefined {
+  if (!valor) return undefined;
+  return OrdenBusquedaSchema.parse(valor.trim().toLowerCase());
+}
+
+function parsearModoNavegador(
+  valor: string | undefined,
+): ModoNavegador | undefined {
+  if (!valor) return undefined;
+  return ModoNavegadorSchema.parse(valor.trim().toLowerCase());
+}
+
+function leerJsonEntrada(origen: string): unknown {
+  const fuente = origen === "-" ? 0 : origen;
+  const contenido = fs.readFileSync(fuente, "utf8").replace(/^\uFEFF/, "").trim();
+  if (!contenido) {
+    throw new Error("La entrada JSON está vacía.");
+  }
+  try {
+    return JSON.parse(contenido);
+  } catch {
+    throw new Error(`No se pudo interpretar el JSON desde "${origen}".`);
+  }
+}
+
+function normalizarAnuncioCrudo(raw: unknown, indice: number): Listing {
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`El elemento #${indice + 1} no es un objeto de anuncio válido.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const urlStr = typeof obj.url === "string" ? obj.url.trim() : "";
+  const iden = urlStr ? identificarAnuncio(urlStr) : null;
+
+  const mercado = obj.mercado ?? iden?.mercado;
+  if (!mercado) {
+    throw new Error(
+      `No se pudo determinar el mercado del anuncio #${indice + 1} (${urlStr || "sin URL"}). Indica "mercado" o usa una URL HTTPS válida de una plataforma soportada.`,
+    );
+  }
+
+  const id =
+    (typeof obj.id === "string" && obj.id.trim()) ||
+    iden?.id ||
+    `manual-${indice + 1}`;
+  const titulo =
+    (typeof obj.titulo === "string" && obj.titulo.trim()) ||
+    iden?.url ||
+    urlStr;
+
+  return ListingSchema.parse({
+    mercado,
+    id,
+    url: iden?.url ?? urlStr,
+    titulo,
+    precio_eur: obj.precio_eur ?? null,
+    envio_eur: obj.envio_eur ?? null,
+    comisiones_eur: obj.comisiones_eur ?? null,
+    envio_disponible: obj.envio_disponible ?? null,
+    estado: obj.estado ?? null,
+    ubicacion: obj.ubicacion ?? null,
+    fecha_publicacion: obj.fecha_publicacion ?? null,
+    vendedor: obj.vendedor ?? null,
+    descripcion: obj.descripcion ?? null,
+    imagen_url: obj.imagen_url ?? null,
+    imagenes: Array.isArray(obj.imagenes) ? obj.imagenes : [],
+    reservado: obj.reservado ?? null,
+    vendedor_valoracion: obj.vendedor_valoracion ?? null,
+    vendedor_opiniones: obj.vendedor_opiniones ?? null,
+    garantia: obj.garantia ?? null,
+    fuente_datos: obj.fuente_datos ?? "manual",
+  });
+}
+
+function extraerAnunciosDesdeJson(data: unknown): {
+  anuncios: Listing[];
+  producto?: string;
+  presupuesto_eur?: number;
+  precio_nuevo_eur?: number;
+  modalidad?: ModalidadCompra;
+} {
+  if (Array.isArray(data)) {
+    return {
+      anuncios: data.map((item, idx) => normalizarAnuncioCrudo(item, idx)),
+    };
+  }
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    if (!Array.isArray(obj.anuncios)) {
+      throw new Error('El JSON debe ser un array o un objeto con la propiedad "anuncios".');
+    }
+    return {
+      anuncios: obj.anuncios.map((item, idx) => normalizarAnuncioCrudo(item, idx)),
+      producto: typeof obj.producto === "string" ? obj.producto : undefined,
+      presupuesto_eur:
+        typeof obj.presupuesto_eur === "number" ? obj.presupuesto_eur : undefined,
+      precio_nuevo_eur:
+        typeof obj.precio_nuevo_eur === "number" ? obj.precio_nuevo_eur : undefined,
+      modalidad:
+        typeof obj.modalidad === "string"
+          ? ModalidadCompraSchema.parse(obj.modalidad)
+          : undefined,
+    };
+  }
+  throw new Error("Formato JSON no reconocido.");
+}
+
+function esOrigenArchivoOStdin(arg: string): boolean {
+  return arg === "-" || /\.json$/i.test(arg) || fs.existsSync(arg);
+}
+
+function parsearConsultaComun(
+  args: string[],
+  extras: {
+    limite?: boolean;
+    modalidad?: boolean;
+    sinRuido?: boolean;
+    sinNavegador?: boolean;
+    modoNavegador?: boolean;
+  } = {},
+) {
+  const { values, positionals } = parseArgs({
+    args,
+    options: {
+      min: { type: "string" },
+      max: { type: "string" },
+      presupuesto: { type: "string" },
+      orden: { type: "string" },
+      localidad: { type: "string" },
+      excluir: { type: "string", multiple: true },
+      mercado: { type: "string", multiple: true },
+      format: { type: "string" },
+      ...(extras.limite ? { limite: { type: "string" } } : {}),
+      ...(extras.modalidad ? { modalidad: { type: "string" } } : {}),
+      ...(extras.sinRuido ? { "sin-ruido": { type: "boolean" } } : {}),
+      ...(extras.sinNavegador ? { "sin-navegador": { type: "boolean" } } : {}),
+      ...(extras.modoNavegador ? { "modo-navegador": { type: "string" } } : {}),
+    },
+    allowPositionals: true,
+  });
+
+  if (positionals.length !== 1) {
+    throw new Error(
+      'Indica un producto entre comillas, por ejemplo: "Kindle Paperwhite".',
+    );
+  }
+
+  const precioMin = parsearNumero(values.min as string | undefined, "min");
+  const precioMax =
+    parsearNumero(values.max as string | undefined, "max") ??
+    parsearNumero(values.presupuesto as string | undefined, "presupuesto");
+  const modoNavegador = extras.modoNavegador
+    ? parsearModoNavegador(values["modo-navegador"] as string | undefined)
+    : undefined;
+
+  const query: SearchQuery = {
+    producto: positionals[0],
+    mercados: parsearMercados(values.mercado as string[] | undefined),
+    precio_min_eur: precioMin,
+    precio_max_eur: precioMax,
+    localidad: values.localidad as string | undefined,
+    orden: parsearOrden(values.orden as string | undefined),
+    excluir: parsearLista(values.excluir as string[] | undefined),
+    limite_por_mercado: parsearNumero(
+      values.limite as string | undefined,
+      "limite",
+      true,
+    ),
+    ...(extras.sinNavegador
+      ? { usar_navegador: !Boolean(values["sin-navegador"]) }
+      : {}),
+    ...(modoNavegador !== undefined ? { modo_navegador: modoNavegador } : {}),
+  };
+
+  return {
+    query,
+    formato: parsearFormato(values.format as string | undefined),
+    modalidad: parsearModalidad(values.modalidad as string | undefined),
+    sinRuido: Boolean(values["sin-ruido"]),
+  };
+}
+
+async function ejecutar(argv: string[]): Promise<void> {
+  const [comando, ...args] = argv;
+
+  if (
+    !comando ||
+    ["-h", "--help", "help", "ayuda"].includes(comando) ||
+    args.includes("--help") ||
+    args.includes("-h")
+  ) {
+    console.log(AYUDA);
+    return;
+  }
+
+  if (comando === "--version" || comando === "-v") {
+    console.log(leerVersion());
+    return;
+  }
+
+  switch (comando) {
+    case "mcp": {
+      if (args.length > 0) {
+        throw new Error("El comando mcp no admite argumentos.");
+      }
+      const { iniciarMcp } = await import("../mcp/server.js");
+      await iniciarMcp();
+      return;
+    }
+
+    case "preparar": {
+      const { query, formato } = parsearConsultaComun(args);
+      const plan = prepararBusqueda(query);
+      console.log(formatearPlan(plan, formato));
+      return;
+    }
+
+    case "buscar": {
+      const { query, formato, modalidad, sinRuido } = parsearConsultaComun(
+        args,
+        {
+          limite: true,
+          modalidad: true,
+          sinRuido: true,
+          sinNavegador: true,
+          modoNavegador: true,
+        },
+      );
+      const resultado = await buscarEnFuentes(query);
+      const lote = guardarLote(resultado.anuncios, {
+        producto: query.producto,
+        mercados: query.mercados,
+        consulta: query,
+      });
+      const analisis = analizarMercado(resultado.anuncios, {
+        producto: query.producto,
+        presupuesto_eur: query.precio_max_eur,
+        excluir: query.excluir,
+        excluir_ruido: sinRuido,
+        modalidad,
+      });
+      console.log(
+        formatearBusqueda(
+          {
+            busqueda_id: lote.id,
+            producto: resultado.producto,
+            proveedores_activos: resultado.proveedores_activos,
+            navegador_usado: resultado.navegador_usado,
+            modo_navegador_usado: resultado.modo_navegador_usado,
+            fuentes: resultado.fuentes,
+            mercados_sin_acceso_directo: resultado.mercados_sin_acceso_directo,
+            analisis,
+            plan: resultado.plan,
+            aviso: resultado.aviso,
+          },
+          formato,
+        ),
+      );
+
+      if (
+        resultado.fuentes.length > 0 &&
+        resultado.fuentes.every((f) => f.estado === "error")
+      ) {
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    case "inspeccionar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          imagenes: { type: "boolean" },
+          "max-imagenes": { type: "string" },
+          "sin-navegador": { type: "boolean" },
+          "modo-navegador": { type: "string" },
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+
+      if (positionals.length !== 1) {
+        throw new Error(
+          "Uso: mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]",
+        );
+      }
+
+      const formato = parsearFormato(values.format);
+      const maxImagenes = parsearNumero(
+        values["max-imagenes"],
+        "max-imagenes",
+        true,
+      );
+      const modoNavegador = parsearModoNavegador(values["modo-navegador"]);
+
+      const resultado = await inspeccionarAnuncio({
+        url: positionals[0],
+        incluir_imagenes: Boolean(values.imagenes),
+        ...(maxImagenes !== undefined ? { max_imagenes: maxImagenes } : {}),
+        usar_navegador: !Boolean(values["sin-navegador"]),
+        ...(modoNavegador !== undefined
+          ? { modo_navegador: modoNavegador }
+          : {}),
+      });
+
+      console.log(formatearInspeccion(resultado, formato));
+      if (
+        !resultado.ok &&
+        (resultado.estado === "error" || resultado.estado === "url_no_soportada")
+      ) {
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    case "filtrar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          incluir: { type: "string", multiple: true },
+          excluir: { type: "string", multiple: true },
+          min: { type: "string" },
+          max: { type: "string" },
+          mercado: { type: "string", multiple: true },
+          "solo-precio": { type: "boolean" },
+          "sin-ruido": { type: "boolean" },
+          orden: { type: "string" },
+          modalidad: { type: "string" },
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+
+      const formato = parsearFormato(values.format);
+      const modalidad = parsearModalidad(values.modalidad);
+      const incluir = parsearLista(values.incluir);
+      const excluir = parsearLista(values.excluir);
+
+      const resultado = filtrarLotes({
+        busqueda_ids: positionals,
+        incluir,
+        excluir,
+        mercados: parsearMercados(values.mercado),
+        precio_min_eur: parsearNumero(values.min, "min"),
+        precio_max_eur: parsearNumero(values.max, "max"),
+        solo_con_precio: Boolean(values["solo-precio"]),
+        excluir_ruido: Boolean(values["sin-ruido"]),
+        orden: parsearOrden(values.orden),
+      });
+
+      if (resultado.busqueda_ids.length === 0) {
+        if (resultado.lotes_no_encontrados.length > 0) {
+          throw new Error(
+            `No se encontraron los lotes: ${resultado.lotes_no_encontrados.join(", ")}. Usa "mercadillo sesion" para ver los activos.`,
+          );
+        }
+        throw new Error(
+          'No hay lotes activos en la sesión. Ejecuta primero "mercadillo buscar ...".',
+        );
+      }
+
+      const analisisBase = analizarMercado(resultado.anuncios, {
+        producto: resultado.producto ?? undefined,
+        excluir,
+        excluir_ruido: Boolean(values["sin-ruido"]),
+        modalidad,
+      });
+      const porClave = new Map(
+        analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
+      );
+      const anunciosOrdenados = resultado.anuncios
+        .map((a) => porClave.get(`${a.mercado}:${a.id}`))
+        .filter((a): a is NonNullable<typeof a> => a !== undefined);
+      const analisis = { ...analisisBase, anuncios: anunciosOrdenados };
+      console.log(formatearFiltrado(resultado, analisis, formato));
+      return;
+    }
+
+    case "analizar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          presupuesto: { type: "string" },
+          nuevo: { type: "string" },
+          modalidad: { type: "string" },
+          "sin-ruido": { type: "boolean" },
+          producto: { type: "string" },
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+
+      const formato = parsearFormato(values.format);
+      const modalidadFlag = values.modalidad
+        ? parsearModalidad(values.modalidad)
+        : undefined;
+      const presupuestoFlag = parsearNumero(values.presupuesto, "presupuesto");
+      const nuevoFlag = parsearNumero(values.nuevo, "nuevo");
+
+      let anuncios: Listing[] = [];
+      let productoContexto = values.producto;
+      let presupuesto = presupuestoFlag;
+      let precioNuevo = nuevoFlag;
+      let modalidad: ModalidadCompra = modalidadFlag ?? "envio";
+      let busquedaIdsUsados: string[] | undefined;
+      let lotesNoEncontrados: string[] | undefined;
+
+      if (positionals.length === 1 && esOrigenArchivoOStdin(positionals[0])) {
+        const parsed = extraerAnunciosDesdeJson(leerJsonEntrada(positionals[0]));
+        anuncios = parsed.anuncios;
+        productoContexto ??= parsed.producto;
+        presupuesto ??= parsed.presupuesto_eur;
+        precioNuevo ??= parsed.precio_nuevo_eur;
+        if (!modalidadFlag && parsed.modalidad) modalidad = parsed.modalidad;
+      } else {
+        const resLotes = obtenerLotes(positionals);
+        if (resLotes.lotes.length === 0) {
+          if (resLotes.no_encontrados.length > 0) {
+            throw new Error(
+              `No se encontraron los lotes: ${resLotes.no_encontrados.join(", ")}.`,
+            );
+          }
+          throw new Error(
+            'Indica un archivo JSON, "-" por stdin o un busqueda_id activo de la sesión.',
+          );
+        }
+        anuncios = resLotes.anuncios;
+        busquedaIdsUsados = resLotes.lotes.map((l) => l.id);
+        lotesNoEncontrados = resLotes.no_encontrados;
+        productoContexto ??=
+          resLotes.lotes.map((l) => l.producto).filter(Boolean).join(" ") ||
+          undefined;
+      }
+
+      const analisis = analizarMercado(anuncios, {
+        producto: productoContexto,
+        presupuesto_eur: presupuesto,
+        precio_nuevo_eur: precioNuevo,
+        modalidad,
+        excluir_ruido: Boolean(values["sin-ruido"]),
+      });
+
+      console.log(
+        formatearAnalisis(analisis, formato, {
+          busqueda_ids: busquedaIdsUsados,
+          lotes_no_encontrados: lotesNoEncontrados,
+        }),
+      );
+      return;
+    }
+
+    case "comparar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          presupuesto: { type: "string" },
+          nuevo: { type: "string" },
+          modalidad: { type: "string" },
+          "sin-estimacion": { type: "boolean" },
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+
+      if (positionals.length === 0) {
+        throw new Error(
+          'Indica un archivo JSON, "-" para stdin o uno o más busqueda_id de la sesión.',
+        );
+      }
+
+      const formato = parsearFormato(values.format);
+      let entradaBase: Partial<CompareInput> & { anuncios?: CompareListingItem[] };
+
+      if (positionals.length === 1 && esOrigenArchivoOStdin(positionals[0])) {
+        const raw = leerJsonEntrada(positionals[0]);
+        if (Array.isArray(raw)) {
+          entradaBase = { anuncios: raw as CompareListingItem[] };
+        } else if (raw && typeof raw === "object") {
+          entradaBase = raw as Partial<CompareInput>;
+        } else {
+          throw new Error("El JSON debe ser un array o un objeto con { anuncios: [...] }.");
+        }
+      } else {
+        const resLotes = obtenerLotes(positionals);
+        if (resLotes.lotes.length === 0) {
+          throw new Error(
+            `No se encontraron los lotes: ${resLotes.no_encontrados.join(", ")}.`,
+          );
+        }
+        entradaBase = { anuncios: resLotes.anuncios };
+      }
+
+      if (!Array.isArray(entradaBase.anuncios) || entradaBase.anuncios.length === 0) {
+        throw new Error("No hay anuncios para comparar en la entrada proporcionada.");
+      }
+
+      const anunciosEnriquecidos: CompareListingItem[] = entradaBase.anuncios.map(
+        (item) => {
+          const iden = item.url ? identificarAnuncio(item.url) : null;
+          return {
+            ...item,
+            mercado: item.mercado ?? iden?.mercado,
+            id: item.id ?? iden?.id,
+            url: iden?.url ?? item.url,
+          };
+        },
+      );
+
+      const resultado = compararAnuncios({
+        anuncios: anunciosEnriquecidos,
+        presupuesto_eur:
+          parsearNumero(values.presupuesto, "presupuesto") ??
+          entradaBase.presupuesto_eur,
+        precio_nuevo_eur:
+          parsearNumero(values.nuevo, "nuevo") ?? entradaBase.precio_nuevo_eur,
+        modalidad: values.modalidad
+          ? parsearModalidad(values.modalidad)
+          : (entradaBase.modalidad ?? "envio"),
+        incluir_estimacion: values["sin-estimacion"]
+          ? false
+          : (entradaBase.incluir_estimacion ?? true),
+      });
+
+      console.log(formatearComparacion(resultado, formato));
+      return;
+    }
+
+    case "estimar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          modalidad: { type: "string" },
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      if (positionals.length !== 2) {
+        throw new Error(
+          `Uso: mercadillo estimar <mercado> <precio> [--modalidad ${MODALIDADES.join("|")}] [--format json|markdown]`,
+        );
+      }
+      const mercado = MercadoSchema.parse(positionals[0].toLowerCase());
+      const precioNum = parsearNumero(positionals[1], "precio");
+      if (precioNum === undefined) {
+        throw new Error("Indica un precio válido en euros.");
+      }
+      const precio = ImporteEurSchema.parse(precioNum);
+      const modalidad = parsearModalidad(values.modalidad);
+      const formato = parsearFormato(values.format);
+
+      const est = estimarCostePlataforma(mercado, precio, modalidad);
+      console.log(formatearEstimacion(est, formato));
+      return;
+    }
+
+    case "descartar": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      if (positionals.length === 0) {
+        throw new Error("Indica al menos una URL o ID de anuncio a descartar.");
+      }
+      const formato = parsearFormato(values.format);
+      const res = descartarAnuncios(positionals);
+      if (formato === "json") {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(
+          `Descartados añadidos: **${res.anadidos}** (total en sesión: ${res.descartados.length}).`,
+        );
+      }
+      return;
+    }
+
+    case "sesion": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      const subcomando = (positionals[0] ?? "list").toLowerCase();
+      const formato = parsearFormato(values.format);
+
+      if (subcomando === "list" || subcomando === "listar") {
+        console.log(formatearSesion(listarLotes(), formato));
+        return;
+      }
+      if (subcomando === "clear" || subcomando === "limpiar") {
+        const res = limpiarSesion();
+        if (formato === "json") {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `Sesión limpiada: **${res.eliminados}** lote(s) eliminado(s) (\`${res.ruta_sesion}\`).`,
+          );
+        }
+        return;
+      }
+      throw new Error(
+        `Subcomando desconocido para sesion: "${subcomando}". Usa "list" o "clear".`,
+      );
+    }
+
+    case "doctor": {
+      const { values } = parseArgs({
+        args,
+        options: {
+          format: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      const formato = parsearFormato(values.format);
+      const [salud, sesion] = await Promise.all([
+        probarSaludFuentes(),
+        Promise.resolve(listarLotes()),
+      ]);
+      console.log(formatearSalud(salud, sesion, formato));
+      return;
+    }
+
+    default:
+      throw new Error(`Comando desconocido: "${comando}". Consulta --help.`);
+  }
+}
+
+try {
+  await ejecutar(process.argv.slice(2));
+} catch (error) {
+  if (error instanceof ZodError) {
+    const detalle = error.issues
+      .map((issue) => {
+        const ruta = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+        return `${ruta}${issue.message}`;
+      })
+      .join("\n");
+    console.error(`Error de validación:\n${detalle}`);
+  } else if (error instanceof Error) {
+    console.error(error.message);
+  } else {
+    console.error(String(error));
+  }
+  process.exitCode = 1;
+}

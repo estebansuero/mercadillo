@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { ListingSchema } from "../dist/core/index.js";
+import * as markets from "../dist/markets/index.js";
+
+const {
+  MAX_BYTES_POR_IMAGEN,
+  MAX_BYTES_TOTAL_IMAGENES,
+  descargarImagenesSeguras,
+  detectarBloqueoNavegador,
+  detectarNavegadorSistema,
+  esPaginaVerificacion,
+  extraerPrecioConservador,
+  extraerSenalesDescripcion,
+  identificarAnuncio,
+  parsearDetalleCashConverters,
+  parsearDetalleMilanuncios,
+  parsearHtmlCashConverters,
+  parsearHtmlMilanuncios,
+  prepararBusqueda,
+  resolverModoNavegador,
+} = markets;
+
+const FIXTURES_DIR = path.resolve(import.meta.dirname, "fixtures");
+
+describe("markets v2 exports (zero Brave & zero bookmarklet)", () => {
+  it("no exporta Brave Search ni bookmarklet y borra src/browser/bookmarklet.ts", () => {
+    assert.equal("buscarEnBrave" in markets, false);
+    assert.equal("obtenerClaveBrave" in markets, false);
+    assert.equal("generarBookmarklet" in markets, false);
+    assert.equal(
+      fs.existsSync(path.resolve(import.meta.dirname, "../src/browser/bookmarklet.ts")),
+      false,
+    );
+  });
+});
+
+describe("markets/registry", () => {
+  it("identifica anuncios validos de los 5 mercados y rechaza URLs inseguras o paginas de busqueda", () => {
+    assert.deepEqual(
+      identificarAnuncio("https://es.wallapop.com/item/kindle-paperwhite-1042189999?utm_source=x"),
+      {
+        mercado: "wallapop",
+        id: "1042189999",
+        url: "https://es.wallapop.com/item/kindle-paperwhite-1042189999",
+      },
+    );
+    assert.deepEqual(
+      identificarAnuncio("https://www.vinted.es/items/5123456789-kindle-paperwhite"),
+      {
+        mercado: "vinted",
+        id: "5123456789",
+        url: "https://www.vinted.es/items/5123456789-kindle-paperwhite",
+      },
+    );
+    assert.deepEqual(
+      identificarAnuncio("https://www.milanuncios.com/ebooks/kindle-paperwhite-512345678.htm"),
+      {
+        mercado: "milanuncios",
+        id: "512345678",
+        url: "https://www.milanuncios.com/ebooks/kindle-paperwhite-512345678.htm",
+      },
+    );
+    assert.deepEqual(
+      identificarAnuncio("https://www.ebay.es/itm/Kindle-Paperwhite/123456789012?hash=item123"),
+      {
+        mercado: "ebay",
+        id: "123456789012",
+        url: "https://www.ebay.es/itm/123456789012",
+      },
+    );
+    assert.deepEqual(
+      identificarAnuncio("https://www.cashconverters.es/es/es/segunda-mano/CC001_E100200_0.html"),
+      {
+        mercado: "cashconverters",
+        id: "CC001_E100200_0",
+        url: "https://www.cashconverters.es/es/es/segunda-mano/CC001_E100200_0.html",
+      },
+    );
+    assert.deepEqual(
+      identificarAnuncio("https://www.cashconverters.es/es/es/comprar/ebooks/?firstProduct=CC001_E100200_0"),
+      {
+        mercado: "cashconverters",
+        id: "CC001_E100200_0",
+        url: "https://www.cashconverters.es/es/es/segunda-mano/CC001_E100200_0.html",
+      },
+    );
+    assert.equal(identificarAnuncio("https://www.milanuncios.com/anuncios/iphone-123456.htm"), null);
+    assert.equal(identificarAnuncio("https://www.milanuncios.com/anuncios-en-madrid/iphone-123456.htm"), null);
+    assert.equal(identificarAnuncio("http://es.wallapop.com/item/kindle-1042189999"), null);
+    assert.equal(identificarAnuncio("https://es.wallapop.com:8443/item/kindle-1042189999"), null);
+    assert.equal(identificarAnuncio("https://user:pass@es.wallapop.com/item/kindle-1042189999"), null);
+    assert.equal(identificarAnuncio("https://es.wallapop.com/search?keywords=kindle"), null);
+  });
+
+  it("construye URLs filtradas y consultas site: optimizadas", () => {
+    const plan = prepararBusqueda({
+      producto: "Kindle Paperwhite",
+      precio_min_eur: 40,
+      precio_max_eur: 120,
+      localidad: "Madrid",
+      orden: "baratos",
+      excluir: ["funda", "caja vacia"],
+    });
+
+    assert.equal(plan.fuentes.length, 5);
+    const byMarket = new Map(plan.fuentes.map((f) => [f.mercado, f]));
+
+    assert.ok(byMarket.get("wallapop").url_busqueda.includes("min_sale_price=40"));
+    assert.ok(byMarket.get("wallapop").consulta_web.includes("site:es.wallapop.com/item/"));
+    assert.ok(byMarket.get("vinted").url_busqueda.includes("price_from=40"));
+    assert.ok(byMarket.get("milanuncios").url_busqueda.includes("/anuncios-en-madrid/kindle-paperwhite.htm"));
+    assert.ok(byMarket.get("ebay").url_busqueda.includes("LH_ItemCondition=3000"));
+    assert.ok(byMarket.get("ebay").consulta_web.includes('"usado"'));
+    assert.ok(byMarket.get("cashconverters").url_busqueda.includes("pmin=40"));
+  });
+});
+
+describe("markets/parsers (search & detail offline fixtures)", () => {
+  it("parsea busqueda y detalle enriquecidos de Cash Converters", () => {
+    const html = fs.readFileSync(path.join(FIXTURES_DIR, "cashconverters.html"), "utf8");
+    const items = parsearHtmlCashConverters(html, 10);
+    assert.equal(items.length, 2);
+    for (const item of items) {
+      assert.doesNotThrow(() => ListingSchema.parse(item));
+    }
+    assert.equal(items[0].id, "CC001_E100200_0");
+    assert.equal(items[0].precio_eur, 114.25);
+    assert.equal(items[0].envio_eur, 0); // >= 50 EUR -> gratis confirmado
+    assert.equal(items[0].ubicacion, "Alcobendas");
+    assert.equal(items[0].imagen_url, "https://images.cashconverters.es/productslive/cc001.jpg");
+    assert.equal(items[0].reservado, false);
+    assert.equal(items[0].garantia, "3 años de garantía");
+    assert.match(items[0].descripcion, /Antes: 126,95 €/);
+
+    // < 50 EUR -> envio_eur null (pendiente confirmar) y reservado true
+    assert.equal(items[1].precio_eur, 39.95);
+    assert.equal(items[1].envio_eur, null);
+    assert.equal(items[1].reservado, true);
+
+    const htmlFallback = fs.readFileSync(
+      path.join(FIXTURES_DIR, "cashconverters-fallback.html"),
+      "utf8",
+    );
+    const fallbackItems = parsearHtmlCashConverters(htmlFallback, 10);
+    assert.equal(fallbackItems.length, 2);
+    assert.equal(fallbackItems[0].precio_eur, 149.9);
+
+    // Detalle Cash Converters
+    const detailHtml = fs.readFileSync(
+      path.join(FIXTURES_DIR, "cashconverters-detail.html"),
+      "utf8",
+    );
+    const detail = parsearDetalleCashConverters(
+      detailHtml,
+      "https://www.cashconverters.es/es/es/segunda-mano/CC001_E100200_0.html",
+    );
+    assert.ok(detail);
+    assert.doesNotThrow(() => ListingSchema.parse(detail));
+    assert.equal(detail.ubicacion, "Alcobendas");
+    assert.equal(detail.envio_eur, 0);
+    assert.equal(detail.reservado, false);
+    assert.equal(detail.garantia, "3 años de garantía");
+    // Deduplica cc001_1 (?d=small y ?d=medium) y normaliza a ?d=large
+    assert.deepEqual(detail.imagenes, [
+      "https://images.cashconverters.es/productslive/cc001_1.jpg?d=large",
+      "https://images.cashconverters.es/productslive/cc001_2.jpg?d=large",
+    ]);
+    assert.match(detail.descripcion, /marcas de uso normales/);
+  });
+
+  it("parsea busqueda y detalle enriquecidos de Milanuncios con imagenes CDN validas y reputacion", () => {
+    const html = fs.readFileSync(path.join(FIXTURES_DIR, "milanuncios.html"), "utf8");
+    const items = parsearHtmlMilanuncios(html, 10);
+    assert.equal(items.length, 2);
+    for (const item of items) {
+      assert.doesNotThrow(() => ListingSchema.parse(item));
+    }
+    assert.equal(items[0].id, "512345678");
+    assert.equal(items[0].vendedor, "Mundo_ebook (Particular)");
+    assert.equal(items[0].reservado, false);
+    assert.equal(
+      items[0].imagen_url,
+      "https://images.milanuncios.com/api/v1/ma-ad-media-pro/images/abc-123?rule=detail_640x480",
+    );
+    assert.equal(items[1].reservado, true);
+
+    const htmlFallback = fs.readFileSync(
+      path.join(FIXTURES_DIR, "milanuncios-fallback.html"),
+      "utf8",
+    );
+    const fallbackItems = parsearHtmlMilanuncios(htmlFallback, 10);
+    assert.equal(fallbackItems.length, 1);
+
+    // Detalle Milanuncios
+    const detailHtml = fs.readFileSync(
+      path.join(FIXTURES_DIR, "milanuncios-detail.html"),
+      "utf8",
+    );
+    const detail = parsearDetalleMilanuncios(
+      detailHtml,
+      "https://www.milanuncios.com/ebooks/kindle-paperwhite-11-gen-16gb-512345678.htm",
+    );
+    assert.ok(detail);
+    assert.doesNotThrow(() => ListingSchema.parse(detail));
+    assert.equal(detail.vendedor, "Mundo_ebook (Particular)");
+    assert.equal(detail.vendedor_valoracion, 4.85);
+    assert.equal(detail.vendedor_opiniones, 155);
+    assert.equal(detail.estado, "En buen estado");
+    assert.equal(detail.imagenes.length, 2);
+    assert.ok(detail.imagenes[0].includes("?rule=detail_640x480"));
+
+    const senales = extraerSenalesDescripcion(detail.descripcion);
+    assert.ok(senales.includes("Incluye caja original"));
+    assert.ok(senales.includes("Menciona factura/ticket"));
+    assert.ok(senales.includes("Menciona señales de uso o desgaste"));
+
+    assert.equal(
+      esPaginaVerificacion("<html><head><title>Pardon Our Interruption</title></head></html>"),
+      true,
+    );
+    assert.equal(esPaginaVerificacion(html), false);
+  });
+});
+
+describe("browser/system-browser & inspect image payload guard", () => {
+  it("detecta navegador del sistema y respeta override MERCADILLO_BROWSER_PATH", () => {
+    const info = detectarNavegadorSistema();
+    assert.equal(typeof info.disponible, "boolean");
+
+    const prev = process.env.MERCADILLO_BROWSER_PATH;
+    process.env.MERCADILLO_BROWSER_PATH = "C:\\ruta\\que\\no\\existe\\chrome.exe";
+    try {
+      const missing = detectarNavegadorSistema();
+      assert.equal(missing.disponible, false);
+      assert.equal(missing.ejecutable, null);
+    } finally {
+      if (prev === undefined) delete process.env.MERCADILLO_BROWSER_PATH;
+      else process.env.MERCADILLO_BROWSER_PATH = prev;
+    }
+  });
+
+  it("resuelve modo_navegador (auto, Vinted-only -> headless, Wallapop/eBay -> minimizado, Linux sin GUI -> headless, MERCADILLO_NAVEGADOR_MODO)", () => {
+    // Vinted solo en escritorio -> headless silencioso
+    assert.equal(
+      resolverModoNavegador("auto", ["vinted"], { platform: "win32", env: {} }),
+      "headless",
+    );
+    // Wallapop / eBay en escritorio -> minimizado
+    assert.equal(
+      resolverModoNavegador("auto", ["wallapop", "vinted"], { platform: "win32", env: {} }),
+      "minimizado",
+    );
+    assert.equal(
+      resolverModoNavegador("auto", ["ebay"], { platform: "darwin", env: {} }),
+      "minimizado",
+    );
+    // Linux sin DISPLAY ni WAYLAND_DISPLAY -> fallback headless siempre
+    assert.equal(
+      resolverModoNavegador("auto", ["wallapop", "ebay"], { platform: "linux", env: {} }),
+      "headless",
+    );
+    assert.equal(
+      resolverModoNavegador("minimizado", ["wallapop"], { platform: "linux", env: {} }),
+      "headless",
+    );
+    // Linux con DISPLAY -> minimizado permitido
+    assert.equal(
+      resolverModoNavegador("auto", ["wallapop"], { platform: "linux", env: { DISPLAY: ":0" } }),
+      "minimizado",
+    );
+    // Override MERCADILLO_NAVEGADOR_MODO en auto
+    assert.equal(
+      resolverModoNavegador("auto", ["wallapop"], {
+        platform: "win32",
+        env: { MERCADILLO_NAVEGADOR_MODO: "headless" },
+      }),
+      "headless",
+    );
+    // Modo explicito prevalece sobre env
+    assert.equal(
+      resolverModoNavegador("visible", ["vinted"], {
+        platform: "win32",
+        env: { MERCADILLO_NAVEGADOR_MODO: "headless" },
+      }),
+      "visible",
+    );
+  });
+
+  it("detecta bloqueos HTTP, Cloudflare/Turnstile y verificaciones de seguridad honestamente", () => {
+    assert.equal(detectarBloqueoNavegador(403, "Access Denied", "").bloqueado, true);
+    assert.equal(detectarBloqueoNavegador(429, "Too Many Requests", "").bloqueado, true);
+    assert.equal(
+      detectarBloqueoNavegador(200, "Just a moment...", "<div class='cf-turnstile'></div>").bloqueado,
+      true,
+    );
+    assert.equal(
+      detectarBloqueoNavegador(200, "Pardon Our Interruption", "").bloqueado,
+      true,
+    );
+    assert.equal(
+      detectarBloqueoNavegador(200, "Kindle Paperwhite - Vinted", "<div>Resultados</div>").bloqueado,
+      false,
+    );
+  });
+
+  it("aplica limites estrictos de tamano y MIME en descargarImagenesSeguras (<= 180KB/img y <= 600KB total)", async () => {
+    assert.equal(MAX_BYTES_POR_IMAGEN, 180 * 1024);
+    assert.equal(MAX_BYTES_TOTAL_IMAGENES, 600 * 1024);
+
+    const mockFetch = async (url) => {
+      if (url.includes("ok1")) {
+        return new Response(new Uint8Array(170 * 1024), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url.includes("too-big")) {
+        return new Response(new Uint8Array(200 * 1024), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url.includes("bad-mime")) {
+        return new Response("<html>not an image</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      if (url.includes("ok2") || url.includes("ok3") || url.includes("ok4")) {
+        return new Response(new Uint8Array(170 * 1024), {
+          status: 200,
+          headers: { "content-type": "image/webp" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const res = await descargarImagenesSeguras(
+      [
+        "http://insecure.example/x.jpg", // rejected HTTP
+        "https://cdn.example/too-big.jpg", // 200KB > 180KB -> omitted
+        "https://cdn.example/bad-mime.jpg", // text/html -> omitted
+        "https://cdn.example/ok1.jpg", // 170KB (total 170KB)
+        "https://cdn.example/ok2.webp", // 170KB (total 340KB)
+        "https://cdn.example/ok3.webp", // 170KB (total 510KB)
+        "https://cdn.example/ok4.webp", // +170KB = 680KB > 600KB -> omitted!
+      ],
+      4,
+      mockFetch,
+    );
+
+    assert.equal(res.imagenes_adjuntas.length, 3);
+    assert.ok(res.total_bytes_binarios <= MAX_BYTES_TOTAL_IMAGENES);
+    assert.equal(res.imagenes_omitidas.length, 4);
+    assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("HTTPS")));
+    assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("límite por imagen")));
+    assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("MIME")));
+    assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("límite total")));
+  });
+});
+
+describe("markets/providers", () => {
+  it("extrae precio solo cuando es inequivoco y descarta envios, cuotas o rangos", () => {
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite - 95 €", null), 95);
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite € 149.90", null), 149.9);
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite", "Se vende por 119,50 EUR en Madrid"), 119.5);
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite", "Envío 4,99 €"), null);
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite", "Cuota 12 €/mes"), null);
+    assert.equal(extraerPrecioConservador("Kindle Paperwhite", "Antes 140 €, ahora 95 € o 100 €"), null);
+  });
+});

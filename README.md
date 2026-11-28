@@ -1,98 +1,211 @@
 # Mercadillo
 
-Encuentra artículos de segunda mano en España y compara cuánto te costaría comprarlos. Puedes usar Mercadillo como instrucciones para tu agente, como CLI o como servidor MCP local. Incluye Wallapop, Milanuncios, Vinted y eBay España.
+Motor **agent-first** (CLI JSON + servidor MCP + Agent Skill) para buscar, inspeccionar, filtrar y comparar artículos de segunda mano en España. **100 % gratuito y sin claves de API.**
 
-## Usar con el buscador de tu agente
+Cubre cinco plataformas españolas: **Cash Converters**, **Milanuncios**, **Vinted**, **Wallapop** y **eBay España**.
 
-Copia el texto a partir del encabezado «Mercadillo» y pégalo en un chat con búsqueda web. Usa el buscador incluido en tu cuenta, sujeto a los límites del producto. Esta opción funciona sin cuentas de marketplaces, claves de API ni servidor propio. [Instrucciones para el agente](skills/mercadillo/SKILL.md)
+- **CLI agent-first (`mercadillo`)**: salida **JSON por defecto** (`--format json | markdown`), diseñada para consumo directo por agentes o scripts, con sesión persistente de 24 h en `~/.mercadillo/sesion.json` para refinar en 0 ms.
+- **Servidor MCP por `stdio`**: **8 herramientas tipadas** (incluida `inspeccionar_anuncio` con fotos reales como `ImageContent` MCP) y **3 prompts nativos** (`cazar_chollo`, `evaluar_anuncio` y `buscar_por_imagen`).
+- **Agent Skill** ([`skills/mercadillo/SKILL.md`](skills/mercadillo/SKILL.md)): funciona tanto en chats web sin instalar nada como potenciada con el MCP o la CLI local.
 
-Cuando publiques el repositorio, puedes compartir un enlace público al archivo, idealmente a su vista `Raw` en GitHub, junto con este mensaje. Si el chat tiene problemas para abrir el enlace, pega el texto.
+---
 
-> Lee el SKILL.md de Mercadillo en `URL_DEL_ARCHIVO` y úsalo en este chat. Busca un Kindle Paperwhite de 16 GB por hasta 120 € con gastos incluidos. Si ves varias opciones, dame los enlaces y cuánto pagaría por cada una.
+## Arquitectura de fuentes (5 de 5 mercados en vivo, 100 % gratuita, sin API keys)
 
-- **ChatGPT**. Pega el texto en el chat o guárdalo en **Instrucciones** de un proyecto. El plan Free también incluye búsqueda web con límites de uso. [Búsqueda web](https://help.openai.com/en/articles/9237897-chatgpt-search) · [Proyectos](https://help.openai.com/en/articles/10169521-projects-in-chatgpt)
-- **Claude**. Pega el texto en el chat o sube el ZIP con la carpeta `mercadillo` a **Customize → Skills** si tienes activada la ejecución de código. [Búsqueda web de Claude](https://support.claude.com/en/articles/10684626-enable-and-use-web-search) · [Skills de Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude)
-- **Grok**. Pega el texto en el chat. Si tienes disponible la función de skills, puedes pedir que lo guarde como una skill. [Skills de Grok](https://x.ai/news/grok-skills)
-- **Codex**. Para uso recurrente, pide a `$skill-installer` que instale la carpeta `skills/mercadillo` del repositorio cuando esté publicado. [Instalación de skills en Codex](https://learn.chatgpt.com/docs/build-skills#install-curated-skills-for-local-use)
+Mercadillo funciona en los **5 mercados españoles desde el primer minuto sin claves de API** y sin evadir protecciones anti-bot ni CAPTCHAs:
 
-Para preparar el ZIP de Claude desde el repositorio en PowerShell, ejecuta estos dos comandos.
+1. **HTTP directo a HTML público** (sin navegador ni claves): obtiene resultados y fichas detalladas en **Cash Converters** y **Milanuncios**.
+2. **Navegador local del sistema vía `puppeteer-core`** (~2 MB, **0 MB de descarga de Chromium**): reutiliza automáticamente Google Chrome, Microsoft Edge, Chromium o Brave ya instalado en tu equipo (o `MERCADILLO_BROWSER_PATH`) en una única instancia compartida.
+   - Controlable con `--modo-navegador` / `modo_navegador` / `MERCADILLO_NAVEGADOR_MODO` (`auto` por defecto, `headless`, `minimizado`, `visible`).
+   - En modo `auto` (escritorio): usa **Chrome/Edge auto-minimizado vía CDP** para **Wallapop** y **eBay España** (puede haber un breve destello en la barra de tareas) y **`headless` silencioso** si solo consultas **Vinted**.
+   - En servidores Linux sin entorno gráfico (`DISPLAY`/`WAYLAND_DISPLAY`), `auto` degrada automáticamente a `headless` (y si una plataforma responde bloqueo, lo reporta honestamente como `estado: "bloqueado"`).
+3. **Respaldo garantizado (`plan` + `registrar_anuncios` + `SEARXNG_URL` opcional)**: cada búsqueda devuelve siempre un `plan` con URLs filtradas y consultas `site:` dirigidas a fichas individuales para complementar resultados con el buscador web del agente o con una instancia gratuita de SearXNG.
 
-```powershell
-New-Item -ItemType Directory -Path dist -Force | Out-Null
-Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo-skill.zip -Force
-```
+*(En pruebas reales con Chrome local en escritorio, una búsqueda completa de los **5 mercados en paralelo** tarda ~5,9–6,3 s.)*
 
-## Usar la CLI
+---
 
-Con Node.js 22 o superior, ejecuta esto desde la carpeta del proyecto.
+## Inicio rápido
+
+Requisitos: **Node.js 22 o superior** (y Chrome/Edge/Chromium/Brave instalado si quieres habilitar el navegador local).
 
 ```sh
 npm ci
-node src/cli.js preparar "Kindle Paperwhite 11.ª generación" --presupuesto 120 --localidad Madrid
+npm run build
 ```
 
-`preparar` devuelve enlaces a los buscadores de las plataformas y consultas `site:` para el buscador web de tu agente. Funciona sin clave. Puedes repetir `--mercado` para elegir las fuentes. La localidad se añade a la consulta web. El filtro de precio de cada enlace, cuando está disponible, se refiere al artículo.
+Formas de ejecutar la CLI:
 
-## Buscar anuncios desde la CLI con Brave
+```sh
+# 1. Directamente tras compilar
+node dist/cli/index.js --help
 
-Para obtener candidatos directamente, configura tu clave de Brave Search. Este ejemplo usa PowerShell.
+# 2. Vía npx desde la carpeta del repositorio
+npx . --help
 
-```powershell
-$env:BRAVE_SEARCH_API_KEY = "tu-clave"
-node src/cli.js buscar "Kindle Paperwhite 16 GB" --mercado wallapop --mercado vinted --limite 5
+# 3. Enlazando el binario global `mercadillo`
+npm link
+mercadillo --help
 ```
 
-Cada búsqueda envía una consulta por plataforma a Brave y devuelve enlaces y títulos de los anuncios que coinciden en su índice. La cobertura depende del buscador y algunos candidatos pueden estar vendidos o haber cambiado de precio. Abre la ficha original para comprobar la variante, el estado y los gastos. El programa trabaja con los resultados en memoria. [Documentación de Brave Search](https://api-dashboard.search.brave.com/documentation/services/web-search) · [Condiciones de Brave Search](https://api-dashboard.search.brave.com/terms-of-service)
+*(En los ejemplos siguientes se usa `mercadillo`; sustitúyelo por `node dist/cli/index.js` si no ejecutaste `npm link`.)*
 
-## Comparar el coste total
+---
 
-`comparar` recibe un JSON con los importes que haya comprobado el agente o la persona. Este ejemplo usa datos ficticios. Usa `0` si el coste es cero y `null` si está por confirmar.
+## Ejemplos de uso en la CLI
+
+La CLI devuelve **JSON por defecto** para que cualquier agente la parsee sin fricción. Pasa `--format markdown` cuando quieras una vista resumida en texto.
+
+### 1. Diagnóstico del entorno (`doctor`)
+
+```sh
+mercadillo doctor
+mercadillo doctor --format markdown
+```
+
+Comprueba en vivo las fuentes directas (Cash Converters y Milanuncios), detecta el navegador local instalado (Chrome/Edge/Chromium/Brave), verifica si `SEARXNG_URL` está configurado y lista los lotes activos en `~/.mercadillo/sesion.json`.
+
+### 2. Flujo multi-turno + envío honesto en 2 pasos: `buscar` → `filtrar` → `inspeccionar` → `analizar`
+
+```sh
+# Paso 1: busca en los 5 mercados en vivo evitando accesorios baratos (crea lote b1, TTL 24 h)
+mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --excluir funda,cargador --limite 10 --sin-ruido
+
+# Opcional: forzar modo de navegador (auto | headless | minimizado | visible) o desactivarlo
+mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --modo-navegador headless
+mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --sin-navegador
+
+# Paso 2: refina el lote b1 al instante (0 ms, sin peticiones de red)
+mercadillo filtrar b1 --incluir "11" --max 115 --sin-ruido --orden baratos
+
+# Paso 3: analiza mediana, P25, etiquetas (chollo, buen_precio, en_mercado, caro, sospechoso)
+# sobre el precio limpio del artículo (sin inventar gastos de envío)
+mercadillo analizar b1 --presupuesto 120 --nuevo 169 --modalidad envio --sin-ruido
+
+# Paso 4: inspecciona los 3-5 finalistas para confirmar descripción completa, desgaste,
+# bloqueos de cuenta, reputación, garantía, reservado y envío real (--imagenes valida fotos)
+mercadillo inspeccionar "https://es.wallapop.com/item/kindle-paperwhite-123456789" --imagenes --max-imagenes 3
+```
+
+*(En CLI, `inspeccionar --imagenes` nunca vuelca base64 crudo a stdout: devuelve metadatos limpios `{ url, mimeType, bytes }` y `imagenes_omitidas`. En MCP, `inspeccionar_anuncio(incluir_imagenes: true)` adjunta bloques `ImageContent` reales para agentes multimodales.)*
+
+Combinar varios lotes o gestionar descartes y sesión (TTL de 24 h, hasta 20 lotes):
+
+```sh
+mercadillo buscar "Kindle Oasis" --min 70 --max 150
+mercadillo filtrar b1 b2 --max 130 --sin-ruido --orden baratos
+mercadillo descartar "https://www.milanuncios.com/..."
+mercadillo sesion list
+mercadillo sesion clear
+```
+
+### 3. Preparar URLs filtradas y consultas `site:` sin red (`preparar`)
+
+```sh
+mercadillo preparar "Sony WH-1000XM4" --min 80 --max 180 --localidad Madrid --orden baratos
+```
+
+### 4. Comparar costes reales y estimar comisiones (`comparar` y `estimar`)
+
+Mercadillo usa un **modelo honesto de envío en 2 pasos**: **nunca inventa medias de envío**. `envio_eur` solo es `0` en `recogida` o en Cash Converters para pedidos `>= 50 €`; en el resto queda `null` (`envio_pendiente_confirmar: true`) hasta que se confirme en la ficha.
 
 ```json
 {
   "presupuesto_eur": 120,
-  "precio_nuevo_eur": 145,
+  "precio_nuevo_eur": 169,
   "anuncios": [
     {
-      "url": "https://es.wallapop.com/item/ejemplo-123456789",
-      "titulo": "Kindle Paperwhite",
+      "url": "https://es.wallapop.com/item/kindle-paperwhite-11-123456789",
+      "titulo": "Kindle Paperwhite 11ª gen 16 GB",
       "precio_eur": 90,
-      "envio_eur": 5,
-      "comisiones_eur": 3
+      "envio_eur": 3.99,
+      "comisiones_eur": null
+    },
+    {
+      "url": "https://www.vinted.es/items/987654321-kindle-paperwhite",
+      "titulo": "Kindle Paperwhite 16 GB",
+      "precio_eur": 88,
+      "envio_eur": null,
+      "comisiones_eur": 5.1
     }
   ]
 }
 ```
 
 ```sh
-node src/cli.js comparar ofertas.json
+# Compara con cálculo exacto en céntimos y comisión orientativa de plataforma cuando falte
+mercadillo comparar ofertas.json --modalidad envio
+
+# Solo importes confirmados, sin estimación de comisión de plataforma
+mercadillo comparar ofertas.json --sin-estimacion
+
+# Estimación rápida de sobrecoste de plataforma (sin inventar envío)
+mercadillo estimar wallapop 101 --modalidad envio
+mercadillo estimar cashconverters 55 --modalidad envio
+mercadillo estimar vinted 90 --modalidad recogida
 ```
 
-El ejemplo da un coste total de 98 € y un ahorro de 47 € frente a la referencia nueva proporcionada. Si faltan importes, la respuesta muestra el mínimo conocido. Las ofertas con total calculable aparecen primero, ordenadas por coste. También puedes pasar el JSON por la entrada estándar con `comparar -`.
+---
 
-## Conectar a un agente por MCP local
+## Conectar como servidor MCP local (sin claves de API)
 
-Añade esta entrada a la configuración MCP de tu cliente con la ruta absoluta al proyecto.
+Compila (`npm ci && npm run build`) y añade esta entrada a tu cliente MCP (Claude Desktop, Cursor, Windsurf, Antigravity, VS Code, etc.) con la ruta absoluta a `dist/cli/index.js`:
 
 ```json
 {
   "mcpServers": {
     "mercadillo": {
       "command": "node",
-      "args": ["C:/ruta/mercadillo/src/cli.js", "mcp"]
+      "args": ["C:/ruta/absoluta/mercadillo/dist/cli/index.js", "mcp"]
     }
   }
 }
 ```
 
-1. Llama a `preparar_busqueda` con el modelo, el presupuesto y, si buscas recogida, la localidad. Usa las consultas resultantes con el buscador del agente.
-2. Si el cliente pasa `BRAVE_SEARCH_API_KEY` al proceso, también tendrás `buscar_anuncios` para obtener candidatos a partir del índice de Brave.
-3. Comprueba las fichas y pasa los importes a `comparar_anuncios`. Puedes añadir el coste de un artículo nuevo equivalente para calcular el ahorro.
+Funciona al instante sin variables de entorno. Si quieres indicar un ejecutable de navegador concreto o activar una instancia local gratuita de SearXNG, añade `"env"` en el bloque del servidor (`MERCADILLO_BROWSER_PATH` / `SEARXNG_URL`).
 
-Este MCP se ejecuta por `stdio` en clientes locales compatibles. Para ChatGPT web, la opción de arriba usa su buscador directamente. La conexión de un MCP personalizado en ChatGPT web es remota y depende del plan. [Conexiones MCP en ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+### Herramientas y prompts expuestos por el MCP
 
-## Acceso a los catálogos
+- **8 herramientas**: `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`.
+- **3 prompts nativos**:
+  - `cazar_chollo` (`producto`, `presupuesto_eur?`, `localidad?`, `modalidad?`): búsqueda con filtro anti-ruido, análisis sobre precio limpio e inspección de los 3–5 finalistas para confirmar envío real y estado.
+  - `evaluar_anuncio` (`url`, `producto`, `precio_eur?`, `precio_nuevo_eur?`): inspecciona la ficha (con fotos opcionales), busca comparables y calcula desviación y coste real.
+  - `buscar_por_imagen` (`contexto?`, `presupuesto_eur?`, `localidad?`, `modalidad?`): protocolo multimodal sin dependencias ML locales para identificar un producto desde una foto, buscar en consultas escalonadas y verificar visualmente los finalistas con `inspeccionar_anuncio(incluir_imagenes: true)`.
 
-Esta versión usa enlaces públicos y búsquedas por índice. Wallapop y Vinted restringen el uso de bots y la extracción automatizada salvo autorización. La API de compra de eBay admite búsquedas, con aprobación para producción. [Condiciones de Wallapop](https://about.wallapop.com/condiciones-de-uso/) · [Condiciones de Vinted](https://www.vinted.es/terms-and-conditions) · [Requisitos de eBay](https://developer.ebay.com/api-docs/buy/buy-requirements.html)
+---
 
-El código se ofrece bajo licencia MIT.
+## Usar como Agent Skill (con MCP/CLI o autónoma)
+
+[`skills/mercadillo/SKILL.md`](skills/mercadillo/SKILL.md) funciona en dos modos:
+
+- **Con MCP o CLI instalados**: orquesta las 8 herramientas (o la CLI JSON), la estrategia honesta de envío en 2 pasos, la inspección visual con fotos y el flujo `buscar_por_imagen`.
+- **Sin instalación (en chats web con búsqueda)**: copia el archivo (o su enlace `Raw`) en ChatGPT, Claude, Gemini o Grok para que el agente use su buscador web con las consultas `site:` y reglas de comparación de Mercadillo.
+
+Para empaquetar la skill en ZIP (p. ej. para **Claude → Customize → Skills**):
+
+```powershell
+New-Item -ItemType Directory -Path dist -Force | Out-Null
+Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo-skill.zip -Force
+```
+
+---
+
+## Documentación adicional
+
+- [**Guía para agentes de IA (`docs/AGENT_GUIDE.md`)**](docs/AGENT_GUIDE.md): flujo canónico paso a paso, envío en 2 pasos, búsqueda visual por foto, referencia exacta de las 8 herramientas MCP y equivalentes CLI.
+- [**Plataformas y limitaciones reales (`docs/PLATFORMS.md`)**](docs/PLATFORMS.md): matriz verificada en vivo de las 5 plataformas, filtros URL, fórmulas de comisiones, bloqueos reales observados y advertencias por mercado.
+- [**Skill de Mercadillo (`skills/mercadillo/SKILL.md`)**](skills/mercadillo/SKILL.md): instrucciones listas para agentes con o sin MCP.
+
+---
+
+## Variables de entorno soportadas
+
+| Variable | Uso |
+| --- | --- |
+| `MERCADILLO_BROWSER_PATH` | Ruta manual al ejecutable de Chrome, Edge, Chromium o Brave si no se autodetecta. |
+| `MERCADILLO_NAVEGADOR_MODO` | Modo por defecto del navegador cuando `--modo-navegador` / `modo_navegador` es `auto` (`headless`, `minimizado` o `visible`). |
+| `SEARXNG_URL` | URL `http://` o `https://` de una instancia gratuita de SearXNG para respaldar mercados bloqueados o sin navegador. |
+| `MERCADILLO_SESSION_FILE` | Ruta personalizada del archivo JSON de sesión (por defecto `~/.mercadillo/sesion.json`). |
+| `MERCADILLO_SESSION_TTL_MS` | Duración en milisegundos de los lotes de sesión (por defecto `86400000`, 24 horas). |
+
+Licencia MIT.

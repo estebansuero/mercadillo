@@ -1,6 +1,6 @@
 {
   "name": "mercadillo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
   "license": "MIT",
@@ -9,10 +9,20 @@
     "node": ">=22"
   },
   "bin": {
-    "mercadillo": "./src/cli.js"
+    "mercadillo": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test \"tests/*.test.mjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
+    "puppeteer-core": "^25.19.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }

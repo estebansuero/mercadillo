@@ -1,0 +1,274 @@
+import type { Mercado, ModalidadCompra } from "./schema.js";
+
+export interface EstimacionCostePlataforma {
+  mercado: Mercado;
+  modalidad: ModalidadCompra;
+  precio_eur: number | null;
+  envio_eur: number | null;
+  envio_confirmado_eur: number | null;
+  envio_pendiente_confirmar: boolean;
+  comisiones_estimadas_eur: number | null;
+  sobrecoste_plataforma_estimado_eur: number | null;
+  coste_articulo_mas_comision_eur: number | null;
+  total_estimado_eur: number | null;
+  estimado: boolean;
+  nota: string;
+}
+
+export interface CosteEfectivoInput {
+  mercado?: Mercado;
+  precio_eur: number | null;
+  envio_eur?: number | null;
+  comisiones_eur?: number | null;
+}
+
+export interface CosteEfectivoResultado {
+  envio_eur: number | null;
+  envio_confirmado_eur: number | null;
+  envio_pendiente_confirmar: boolean;
+  comisiones_eur: number | null;
+  sobrecoste_plataforma_estimado_eur: number | null;
+  coste_articulo_mas_comision_eur: number | null;
+  coste_estimado_eur: number | null;
+  estimado: boolean;
+  nota: string | null;
+}
+
+export function aCentimos(euros: number): number {
+  return Math.round(euros * 100);
+}
+
+export function desdeCentimos(centimos: number): number {
+  return Math.round(centimos) / 100;
+}
+
+export function redondearEuros(euros: number): number {
+  return Math.round(euros * 100) / 100;
+}
+
+const CASHCONVERTERS_ENVIO_GRATIS_MIN_EUR = 50;
+
+/**
+ * Estima de forma honesta el sobrecoste de plataforma en España sin inventar gastos de envío.
+ *
+ * Modelo de envío en 2 pasos:
+ * - `envio_eur` es `0` únicamente cuando está confirmado por modalidad (`recogida`) o política
+ *   explícita (`cashconverters` >= 50 €).
+ * - En el resto de casos `envio_eur` es `null` (`envio_pendiente_confirmar: true`) y debe
+ *   confirmarse en la ficha del anuncio (p. ej. con `inspeccionar_anuncio`).
+ */
+export function estimarCostePlataforma(
+  mercado: Mercado,
+  precio_eur: number | null,
+  modalidad: ModalidadCompra = "envio",
+): EstimacionCostePlataforma {
+  const precioRedondeado =
+    precio_eur === null ? null : redondearEuros(precio_eur);
+
+  if (modalidad === "recogida") {
+    const nota =
+      mercado === "vinted"
+        ? "Recogida en mano: 0 € de envío y 0 € de comisión (nota: Vinted opera habitualmente solo con envío)."
+        : "Recogida en mano/tienda: 0 € de envío y 0 € de comisión de plataforma.";
+    return {
+      mercado,
+      modalidad,
+      precio_eur: precioRedondeado,
+      envio_eur: 0,
+      envio_confirmado_eur: 0,
+      envio_pendiente_confirmar: false,
+      comisiones_estimadas_eur: 0,
+      sobrecoste_plataforma_estimado_eur: 0,
+      coste_articulo_mas_comision_eur: precioRedondeado,
+      total_estimado_eur: precioRedondeado,
+      estimado: false,
+      nota,
+    };
+  }
+
+  switch (mercado) {
+    case "wallapop": {
+      let comision: number | null = null;
+      if (precioRedondeado !== null) {
+        if (precioRedondeado === 0) {
+          comision = 0;
+        } else {
+          // Curva continua suave (sin saltos al cruzar 100 €):
+          // max(1,99 €, min(precio, 100) * 8 % + max(0, precio - 100) * 7 %)
+          const cents = aCentimos(precioRedondeado);
+          const tramo1 = Math.min(cents, 10_000);
+          const tramo2 = Math.max(0, cents - 10_000);
+          const calculada = Math.round(tramo1 * 0.08 + tramo2 * 0.07);
+          comision = desdeCentimos(Math.max(199, calculada));
+        }
+      }
+      const articuloMasComision =
+        precioRedondeado !== null && comision !== null
+          ? desdeCentimos(aCentimos(precioRedondeado) + aCentimos(comision))
+          : null;
+      return {
+        mercado,
+        modalidad,
+        precio_eur: precioRedondeado,
+        envio_eur: null,
+        envio_confirmado_eur: null,
+        envio_pendiente_confirmar: true,
+        comisiones_estimadas_eur: comision,
+        sobrecoste_plataforma_estimado_eur: comision,
+        coste_articulo_mas_comision_eur: articuloMasComision,
+        total_estimado_eur: null,
+        estimado: true,
+        nota: "Seguro Wallapop Envíos orientativo (mín. 1,99 €; 8 % primeros 100 € + 7 % resto). El envío depende del peso/transportista y debe confirmarse en el anuncio.",
+      };
+    }
+
+    case "vinted": {
+      const comision =
+        precioRedondeado === null
+          ? null
+          : desdeCentimos(70 + Math.round(aCentimos(precioRedondeado) * 0.05));
+      const articuloMasComision =
+        precioRedondeado !== null && comision !== null
+          ? desdeCentimos(aCentimos(precioRedondeado) + aCentimos(comision))
+          : null;
+      return {
+        mercado,
+        modalidad,
+        precio_eur: precioRedondeado,
+        envio_eur: null,
+        envio_confirmado_eur: null,
+        envio_pendiente_confirmar: true,
+        comisiones_estimadas_eur: comision,
+        sobrecoste_plataforma_estimado_eur: comision,
+        coste_articulo_mas_comision_eur: articuloMasComision,
+        total_estimado_eur: null,
+        estimado: true,
+        nota: "Protección al comprador de Vinted orientativa (0,70 € + 5 %). El envío varía según tamaño, país y punto de recogida; confirma el importe en el anuncio.",
+      };
+    }
+
+    case "cashconverters": {
+      const envioGratis =
+        precioRedondeado !== null &&
+        precioRedondeado >= CASHCONVERTERS_ENVIO_GRATIS_MIN_EUR;
+      const envio = envioGratis ? 0 : null;
+      const total = envioGratis ? precioRedondeado : null;
+      return {
+        mercado,
+        modalidad,
+        precio_eur: precioRedondeado,
+        envio_eur: envio,
+        envio_confirmado_eur: envio,
+        envio_pendiente_confirmar: !envioGratis,
+        comisiones_estimadas_eur: 0,
+        sobrecoste_plataforma_estimado_eur: 0,
+        coste_articulo_mas_comision_eur: precioRedondeado,
+        total_estimado_eur: total,
+        estimado: !envioGratis,
+        nota: envioGratis
+          ? "Sin comisión al comprador y envío gratis confirmado en Cash Converters para pedidos >= 50 €."
+          : "Sin comisión al comprador; para pedidos < 50 € el envío depende de la tienda/producto y debe confirmarse en la ficha.",
+      };
+    }
+
+    case "ebay":
+      return {
+        mercado,
+        modalidad,
+        precio_eur: precioRedondeado,
+        envio_eur: null,
+        envio_confirmado_eur: null,
+        envio_pendiente_confirmar: true,
+        comisiones_estimadas_eur: 0,
+        sobrecoste_plataforma_estimado_eur: 0,
+        coste_articulo_mas_comision_eur: precioRedondeado,
+        total_estimado_eur: null,
+        estimado: true,
+        nota: "eBay no cobra comisión al comprador; el envío depende de cada vendedor y debe confirmarse en el anuncio.",
+      };
+
+    case "milanuncios":
+      return {
+        mercado,
+        modalidad,
+        precio_eur: precioRedondeado,
+        envio_eur: null,
+        envio_confirmado_eur: null,
+        envio_pendiente_confirmar: true,
+        comisiones_estimadas_eur: 0,
+        sobrecoste_plataforma_estimado_eur: 0,
+        coste_articulo_mas_comision_eur: precioRedondeado,
+        total_estimado_eur: null,
+        estimado: true,
+        nota: "Sin comisión estándar al comprador; el envío depende del vendedor o de Milanuncios Express y debe confirmarse en el anuncio.",
+      };
+  }
+}
+
+/**
+ * Combina los importes confirmados del anuncio con la estimación de comisión de plataforma
+ * (sin inventar nunca gastos de envío).
+ */
+export function calcularCosteEfectivo(
+  anuncio: CosteEfectivoInput,
+  modalidad: ModalidadCompra = "envio",
+): CosteEfectivoResultado {
+  const precio = anuncio.precio_eur ?? null;
+  const envioConfirmado = anuncio.envio_eur ?? null;
+  const comisionesConfirmadas = anuncio.comisiones_eur ?? null;
+
+  const estimacion = anuncio.mercado
+    ? estimarCostePlataforma(anuncio.mercado, precio, modalidad)
+    : null;
+
+  const envioEfectivo =
+    envioConfirmado !== null
+      ? redondearEuros(envioConfirmado)
+      : estimacion
+        ? estimacion.envio_eur
+        : modalidad === "recogida"
+          ? 0
+          : null;
+
+  const comisionesEfectivas =
+    comisionesConfirmadas !== null
+      ? redondearEuros(comisionesConfirmadas)
+      : estimacion
+        ? estimacion.comisiones_estimadas_eur
+        : modalidad === "recogida"
+          ? 0
+          : null;
+
+  const usoEstimacionComision =
+    comisionesConfirmadas === null &&
+    comisionesEfectivas !== null &&
+    comisionesEfectivas > 0;
+
+  const envioPendiente = envioEfectivo === null;
+
+  const articuloMasComision =
+    precio !== null && comisionesEfectivas !== null
+      ? desdeCentimos(aCentimos(precio) + aCentimos(comisionesEfectivas))
+      : precio;
+
+  const costeEstimado =
+    precio !== null && envioEfectivo !== null && comisionesEfectivas !== null
+      ? desdeCentimos(
+          aCentimos(precio) +
+            aCentimos(envioEfectivo) +
+            aCentimos(comisionesEfectivas),
+        )
+      : null;
+
+  return {
+    envio_eur: envioEfectivo,
+    envio_confirmado_eur: envioEfectivo,
+    envio_pendiente_confirmar: envioPendiente,
+    comisiones_eur: comisionesEfectivas,
+    sobrecoste_plataforma_estimado_eur: comisionesEfectivas,
+    coste_articulo_mas_comision_eur: articuloMasComision,
+    coste_estimado_eur: costeEstimado,
+    estimado: usoEstimacionComision || envioPendiente,
+    nota: estimacion?.nota ?? null,
+  };
+}

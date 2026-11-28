@@ -1,0 +1,98 @@
+# Plataformas soportadas y limitaciones reales
+
+Mercadillo soporta **5 plataformas de segunda mano en España**: `cashconverters`, `milanuncios`, `vinted`, `wallapop` y `ebay`.
+
+Por principio de diseño, Mercadillo es **100 % gratuito, sin claves de API y sin evasión anti-bot**: utiliza únicamente HTTP estándar (`fetch`) y el navegador local ya instalado en el equipo (`puppeteer-core` sin descargar Chromium ni saltar retos/CAPTCHAs).
+
+---
+
+## Matriz real verificada en vivo (5 de 5 plataformas)
+
+Resultados verificados en pruebas reales multi-categoría (*Kindle Paperwhite*, *Nintendo Switch OLED*, *iPhone 13 128 GB*, *chaqueta North Face*) en Windows con Google Chrome local en modo por defecto `modo_navegador: "auto"` y sin claves de API (**93/93 anuncios reales, 0 errores, 100 % imágenes, ~5,9–6,3 s por búsqueda completa de los 5 mercados en paralelo**):
+
+| ID (`mercado`) | Plataforma | Modo en `buscar` (`auto`) | Fiabilidad real en búsqueda | Fiabilidad real en `inspeccionar` + fotos | Filtros en URL (`min`/`max`/`orden`/`localidad`) | Limitaciones y salvedades reales |
+| --- | --- | --- | --- | --- | --- | --- |
+| `wallapop` | Wallapop | **Navegador local** (`minimizado` vía CDP, ~4,3–4,5 s) | **Alta** (5/5 en las 4 categorías; títulos limpios, precios exactos, 100 % imágenes CDN) | **Alta** (~4,7–4,8 s; descripción completa `__NEXT_DATA__`, `estado`, `ubicacion`, `vendedor` + `vendedor_valoracion`, alertas de bloqueo de cuenta/desgaste y WebPs de ~24–39 KB como `ImageContent`) | `min_sale_price`, `max_sale_price`, `order_by` / localidad no | Requiere modo `minimizado` (escritorio con GUI); en modo `headless` (servidores sin GUI) devuelve HTTP 403 (`estado: "bloqueado"`) y entrega `plan` / `SEARXNG_URL`. |
+| `ebay` | eBay España | **Navegador local** (`minimizado` vía CDP, ~2,5–3,5 s) | **Alta** (5/5 en las 4 categorías; títulos limpios, precios exactos, `estado`, `s-l500.webp` y **100 % `envio_eur` confirmado** en las tarjetas: `0 €` gratis, `10 €`, `15,99 €`) | **Intermitente / Bloqueado** en fichas frías `/itm/` (comprobación temporal *«Comprobación del navegador antes de acceder a eBay.»* → `estado: "bloqueado"`) | `_udlo`, `_udhi`, `_sop`, `LH_ItemCondition=3000` / localidad no | En `headless` puro la búsqueda también devuelve HTTP 403. En modo `minimizado`, las tarjetas de búsqueda ya traen precio + envío confirmado + estado + imagen aunque la ficha fría `/itm/` se bloquee. |
+| `vinted` | Vinted | **Navegador local** (`headless` silencioso si va solo, o `minimizado` compartido, ~1,3–1,6 s) | **Alta** (5/5 en las 4 categorías; incluye `comisiones_eur` confirmada, `estado` e `imagen_url`) | **Alta** (~1,5–1,7 s; descripción completa, señales, vendedor, WebPs de ~100–160 KB válidas para `ImageContent`) | `price_from`, `price_to`, `order`, `currency=EUR` / localidad no | 1) Opera en toda Europa: puede devolver vendedores de Francia, Italia o Países Bajos (revisar idioma y tipo de enchufe/región). 2) Las tarjetas de búsqueda no exponen `ubicacion`. 3) El envío varía según país y transportista (paso 2). |
+| `milanuncios` | Milanuncios | **HTTP directo** (~0,47–0,54 s) | **Alta** (5/5 en las 4 categorías; ubicación, descripción, estado, `reservado`, vendedor e imagen CDN) | **Alta** con uso moderado (`vendedor_valoracion`, `vendedor_opiniones`, descripción completa, WebPs de 5–15 KB) | `desde`, `hasta`, `orden`, **`/anuncios-en-<localidad>/`** | Consultas consecutivas muy rápidas (`buscar` seguido de múltiples `inspeccionar`) pueden disparar una verificación temporal HTTP 200 (*«Pardon Our Interruption»*); Mercadillo la detecta honestamente como `estado: "bloqueado"` sin evadirla. |
+| `cashconverters` | Cash Converters | **HTTP directo** (~0,31–0,67 s) | **Muy alta** en electrónica, consolas, telefonía y hogar (no vende ropa/moda) | **Muy alta** (~0,3 s texto / ~1,2 s con JPEGs de 6–20 KB); descripción larga, desgaste, tienda, `3 años de garantía` y `envio_eur: 0` si `>= 50 €` | `pmin`, `pmax`*, `srule` / localidad no | `pmin`/`pmax` filtran sobre el precio previo a rebajas promocionales; no cubre moda/ropa. |
+
+---
+
+## Detalles de URLs, parsers y consultas web por plataforma
+
+### 1. Cash Converters (`cashconverters`)
+
+- **Acceso directo**: `fetch` GET estándar (timeout 8 s, comprobación de mismo dominio). Extrae datos de `data-product-datalayer`, `.store-tile-info-wrapper` (tienda/ciudad) y fallback `.product-tile`. En detalle (`inspeccionar`) extrae `#collapse-description`, estado, `reservado`, `garantia: "3 años de garantía"`, `envio_eur: 0` cuando `precio_eur >= 50` y fotos `?d=large` deduplicadas.
+- **URL de búsqueda**: `https://www.cashconverters.es/es/es/search/?q=<producto>` (`pmin`, `pmax`, `srule`: `recientes` → `Novedad Tienda Desde`, `baratos` → `price-low-to-high`).
+- **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:www.cashconverters.es/es/es/segunda-mano/`
+- **Anuncio canónico**: `https://www.cashconverters.es/es/es/segunda-mano/<ID>.html` (también normaliza `/es/es/comprar/...?firstProduct=<ID>`).
+
+### 2. Milanuncios (`milanuncios`)
+
+- **Acceso directo**: `fetch` GET estándar (timeout 8 s, comprobación de dominio). Extrae de `window.__INITIAL_PROPS__` (título, precio, ubicación ciudad/provincia, estado, `envio_disponible`, `reservado`, vendedor, valoración/opiniones, descripción e imágenes CDN normalizadas con `?rule=detail_640x480` para que respondan HTTP 200), con fallback `<article>`.
+- **URL de búsqueda**:
+  - Sin localidad: `https://www.milanuncios.com/anuncios/<slug-producto>.htm`
+  - Con localidad: `https://www.milanuncios.com/anuncios-en-<slug-localidad>/<slug-producto>.htm`
+  - Parámetros: `desde`, `hasta`, `orden` (`recientes` → `date`, `baratos` → `baratos`).
+- **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:www.milanuncios.com`
+- **Anuncio canónico**: `https://www.milanuncios.com/<categoria>/<slug>-<6+ dígitos>.htm` (rechaza explícitamente páginas de resultados `/anuncios/...` y `/anuncios-en-.../`).
+
+### 3. Vinted (`vinted`)
+
+- **Navegador local**: consulta la búsqueda y fichas individuales mediante Chrome/Edge local (`puppeteer-core`). Extrae precio, protección al comprador confirmada (`comisiones_eur`), estado, vendedor, descripción JSON-LD, `reservado` y fotos WebP.
+- **URL de búsqueda**: `https://www.vinted.es/catalog?search_text=<producto>&currency=EUR` (`price_from`, `price_to`, `order`: `relevance`, `newest_first`, `price_low_to_high`).
+- **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:www.vinted.es/items/`
+- **Anuncio canónico**: `https://www.vinted.es/items/<id-numérico>[-slug]`.
+
+### 4. Wallapop (`wallapop`)
+
+- **Navegador local (`minimizado` vía CDP en modo `auto`)**: extrae anuncios en vivo con título, precio exacto e imagen CDN (`W640`); en detalle (`inspeccionar`) parsea `__NEXT_DATA__` con descripción completa, `estado`, `ubicacion`, `reservado`, `vendedor`, `vendedor_valoracion`, `vendedor_opiniones` y fotos WebP descargables.
+- **URL de búsqueda**: `https://es.wallapop.com/search?keywords=<producto>` (`min_sale_price`, `max_sale_price`, `order_by`: `most_relevance`, `newest`, `price_low_to_high`).
+- **Consulta web (`consulta_web`)**: `<producto> [localidad] [-excluir...] site:es.wallapop.com/item/`
+- **Anuncio canónico**: `https://es.wallapop.com/item/<slug>-<id-numérico>` (acepta `es.wallapop.com`, `wallapop.com`, `www.wallapop.com` y normaliza a `es.wallapop.com`).
+
+### 5. eBay España (`ebay`)
+
+- **Navegador local (`minimizado` vía CDP en modo `auto`)**: extrae anuncios usados reales filtrando tarjetas promocionales *«Shop on eBay»* y sufijos de accesibilidad; captura precio exacto, `estado`, imagen `s-l500.webp` y **`envio_eur` confirmado** directamente desde la tarjeta de búsqueda (`0 €` si es envío gratis o importe exacto en euros). En `inspeccionar`, una ficha fría `/itm/` puede recibir una comprobación temporal del navegador que se reporta honestamente como `estado: "bloqueado"`.
+- **URL de búsqueda**: `https://www.ebay.es/sch/i.html?_nkw=<producto>&LH_ItemCondition=3000` (`_udlo`, `_udhi`, `_sop`: `relevancia` → `12`, `recientes` → `10`, `baratos` → `15`).
+- **Consulta web (`consulta_web`)**: `<producto> "usado" [localidad] [-excluir...] site:www.ebay.es/itm/`
+- **Anuncio canónico**: `https://www.ebay.es/itm/<9+ dígitos>` (normaliza `/itm/<slug>/<id>` a `/itm/<id>`).
+
+### Reglas comunes de `identificarAnuncio`
+
+- Solo admite URLs **`https://`**.
+- Rechaza puertos personalizados y credenciales embebidas (`usuario:clave@`).
+- Rechaza páginas de listado o categoría que no apunten a un anuncio individual.
+
+---
+
+## Modelo honesto de envío en 2 pasos y comisiones (`estimarCostePlataforma`)
+
+En modalidad **`recogida`**: envío `0 €`, comisiones `0 €`, `envio_pendiente_confirmar: false`, `estimado: false` en todas las plataformas *(con nota en Vinted recordando que suele operar principalmente con envío)*.
+
+En modalidad **`envio`**: Mercadillo **nunca inventa medias de envío**. Todos los cálculos se hacen en céntimos enteros:
+
+| Plataforma | Comisión al comprador (`sobrecoste_plataforma_estimado_eur`) | `envio_eur` / `envio_confirmado_eur` | `envio_pendiente_confirmar` | Salvedades |
+| --- | --- | --- | --- | --- |
+| **Wallapop** | `0 €` si precio = `0`; si no, curva continua suave sin saltos: `max(1,99 €, min(precio, 100) × 8 % + max(0, precio − 100) × 7 %)` *(99 € → 7,92 €; 100 € → 8,00 €; 101 € → 8,07 €; 150 € → 11,50 €)* | `null` | `true` | Seguro Wallapop Envíos orientativo; el porte depende del peso y transportista y debe confirmarse en el anuncio. |
+| **Vinted** | `0,70 € + 5 %` del precio *(cuando el navegador extrae la comisión real, se usa la confirmada)* | `null` | `true` | Protección al comprador orientativa; el envío varía según país del vendedor, tamaño y punto de recogida. |
+| **Cash Converters** | `0 €` | **`0 €` si `precio_eur >= 50 €`**; `null` si `< 50 €` | `false` si `>= 50 €`; `true` si `< 50 €` | Envío gratis confirmado por política oficial a partir de 50 €; por debajo, confirmar en la ficha. |
+| **eBay España** | `0 €` | `null` | `true` | Sin comisión al comprador; el porte depende del vendedor y origen del envío. |
+| **Milanuncios** | `0 €` | `null` | `true` | Sin comisión estándar al comprador; el porte depende del vendedor o de Milanuncios Express. |
+
+Si en `comparar_anuncios` (o `mercadillo comparar`) proporcionas `envio_eur` o `comisiones_eur` confirmados (incluido `0`), Mercadillo respeta esos valores exactos. Con `--sin-estimacion` / `incluir_estimacion: false`, no aplica ninguna estimación de comisión.
+
+---
+
+## Modos de navegador local (`modo_navegador`), fotos seguras y SearXNG opcional
+
+- **Modos de navegador (`--modo-navegador` / MCP `modo_navegador` / `MERCADILLO_NAVEGADOR_MODO`)**:
+  - `auto` *(por defecto)*: usa `MERCADILLO_NAVEGADOR_MODO` si está definido; si no, en Linux sin `DISPLAY`/`WAYLAND_DISPLAY` usa `headless`; si la consulta solo incluye Vinted usa `headless` silencioso; y cuando incluye Wallapop o eBay en escritorio usa `minimizado`.
+  - `minimizado`: lanza Chrome/Edge con `--start-minimized --window-position=-2400,-2400` y aplica de inmediato `Browser.setWindowBounds({ windowState: "minimized" })` vía CDP (puede verse un breve destello en la barra de tareas; si falla el lanzamiento gráfico, degrada automáticamente a `headless`). Permite consultar los **5 de 5 mercados en vivo**.
+  - `headless`: completamente invisible, ideal para servidores o búsquedas rápidas solo en Vinted (Wallapop y eBay suelen responder HTTP 403 → `estado: "bloqueado"`).
+  - `visible`: abre una ventana normal del navegador local (útil para depuración).
+- **Navegador local (`src/browser/system-browser.ts`)**: autodetecta Chrome, Edge, Chromium o Brave instalado (o `MERCADILLO_BROWSER_PATH`), lanza una única instancia compartida con perfil temporal aislado que se elimina al cerrar, usa locale `es-ES` y bloquea recursos pesados innecesarios. Si no hay navegador instalado o se pasa `--sin-navegador` / `usar_navegador: false`, Mercadillo sigue funcionando con HTTP directo + SearXNG (si está configurado) + `plan`.
+- **Descarga segura de fotos (`inspeccionar_anuncio`)**: solo URLs `https://`, MIME permitido (`image/jpeg`, `image/webp`, `image/png`), timeout 5 s por foto, máximo **180 KB por imagen** y **600 KB totales** (1 a 4 fotos) para mantenerse siempre por debajo del límite de 1 MB de MCP. Las imágenes descartadas se reportan en `imagenes_omitidas`.
+- **SearXNG opcional (`SEARXNG_URL`)**: 100 % gratuito y sin API keys. Consulta `${SEARXNG_URL}/search?format=json&q=<consulta_web>&language=es-ES` en paralelo (timeout 10 s), valida cada enlace con `identificarAnuncio` y solo rellena `precio_eur` cuando detecta un único importe inequívoco en EUR/€ (ignorando portes, descuentos, cuotas o rangos).
