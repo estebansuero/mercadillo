@@ -10,7 +10,8 @@ import {
   type Mercado,
   type SearchQuery,
 } from "./schema.js";
-import { esPosibleRuido, normalizarTexto } from "./scoring.js";
+import { deducirOrigen, evaluarAnuncio, normalizarTexto } from "./scoring.js";
+import { rangoRelevancia, type NivelRelevancia } from "./relevance.js";
 
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
 export const MAX_LOTES_SESION = 20;
@@ -38,6 +39,8 @@ interface ArchivoSesion {
   version: 1;
   siguiente_id: number;
   descartados: string[];
+  /** Anuncios que el agente (capa LLM) confirmó como relevantes. */
+  aceptados?: string[];
   lotes: LoteSesion[];
 }
 
@@ -46,6 +49,7 @@ interface CacheMemoria {
   mtimeMs: number;
   siguienteId: number;
   descartados: Set<string>;
+  aceptados: Set<string>;
   lotes: Map<string, LoteSesion>;
 }
 
@@ -72,6 +76,7 @@ function crearCacheVacia(ruta: string): CacheMemoria {
     mtimeMs: 0,
     siguienteId: 1,
     descartados: new Set<string>(),
+    aceptados: new Set<string>(),
     lotes: new Map<string, LoteSesion>(),
   };
 }
@@ -134,6 +139,13 @@ function cargarEstado(ahoraMs: number = Date.now()): CacheMemoria {
           }
         }
       }
+      if (Array.isArray(parsed.aceptados)) {
+        for (const item of parsed.aceptados) {
+          if (typeof item === "string" && item.trim()) {
+            cache.aceptados.add(item.trim());
+          }
+        }
+      }
       if (Array.isArray(parsed.lotes)) {
         for (const lote of parsed.lotes) {
           if (!lote || typeof lote.id !== "string") continue;
@@ -180,9 +192,11 @@ function guardarEstadoEnDisco(cache: CacheMemoria): void {
     version: 1,
     siguiente_id: cache.siguienteId,
     descartados: Array.from(cache.descartados),
+    aceptados: Array.from(cache.aceptados),
     lotes: Array.from(cache.lotes.values()),
   };
-  const json = JSON.stringify(payload, null, 2);
+  // Sin sangría: con búsquedas profundas (cientos de anuncios por lote) ocupa ~3x menos.
+  const json = JSON.stringify(payload);
   const dir = path.dirname(cache.ruta);
   fs.mkdirSync(dir, { recursive: true });
 
@@ -389,6 +403,7 @@ export function descartarAnuncios(
   for (const raw of claves) {
     const clave = raw.trim();
     if (!clave) continue;
+    cache.aceptados.delete(clave);
     if (!cache.descartados.has(clave)) {
       cache.descartados.add(clave);
       anadidos += 1;
@@ -401,6 +416,50 @@ export function descartarAnuncios(
     descartados: Array.from(cache.descartados),
     anadidos,
   };
+}
+
+/**
+ * Capa 2 (LLM): el agente confirma como relevantes anuncios que el filtro básico
+ * marcó `dudosa`/`baja` (p. ej. títulos traducidos «Halcón Milenario 75192»).
+ * Acepta URL, `id` o `mercado:id`; persiste 24 h en la sesión.
+ */
+export function aceptarAnuncios(
+  claves: string[],
+): { aceptados: string[]; anadidos: number } {
+  const cache = cargarEstado(Date.now());
+  let anadidos = 0;
+  for (const raw of claves) {
+    const clave = raw.trim();
+    if (!clave) continue;
+    cache.descartados.delete(clave);
+    if (!cache.aceptados.has(clave)) {
+      cache.aceptados.add(clave);
+      anadidos += 1;
+    }
+  }
+  if (anadidos > 0) guardarEstadoEnDisco(cache);
+  return { aceptados: Array.from(cache.aceptados), anadidos };
+}
+
+export function obtenerAceptados(): ReadonlySet<string> {
+  return cargarEstado(Date.now()).aceptados;
+}
+
+/**
+ * Consultas equivalentes de uno o varios lotes (producto + consultas alternativas
+ * en otros idiomas) para el filtro de relevancia.
+ */
+export function consultasDeLotes(lotes: LoteSesion[]): string[] {
+  const out = new Set<string>();
+  for (const lote of lotes) {
+    if (lote.producto) out.add(lote.producto);
+    const alt = (lote.consulta as { consultas_alternativas?: unknown } | undefined)
+      ?.consultas_alternativas;
+    if (Array.isArray(alt)) {
+      for (const c of alt) if (typeof c === "string" && c.trim()) out.add(c.trim());
+    }
+  }
+  return Array.from(out);
 }
 
 export function limpiarSesion(): { eliminados: number; ruta_sesion: string } {
@@ -423,9 +482,12 @@ export interface ResultadoFiltrado {
   busqueda_ids: string[];
   lotes_no_encontrados: string[];
   producto: string | null;
+  consultas: string[];
   total_antes: number;
   total_despues: number;
   descartados_ocultos: number;
+  ocultos_por_relevancia: number;
+  relevancia_minima: NivelRelevancia;
   anuncios: Listing[];
 }
 
@@ -435,16 +497,23 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
   if (filtros.descartar_ids?.length) {
     descartarAnuncios(filtros.descartar_ids);
   }
+  if (filtros.aceptar_ids?.length) {
+    aceptarAnuncios(filtros.aceptar_ids);
+  }
 
   const { lotes, anuncios, no_encontrados, descartados_ocultos } = obtenerLotes(
     filtros.busqueda_ids,
   );
 
-  const productoContexto =
-    filtros.producto ??
-    (lotes.length > 0
-      ? lotes.map((l) => l.producto).filter(Boolean).join(" ")
-      : undefined);
+  // Con varios lotes de productos distintos no se concatenan los nombres: la
+  // relevancia acepta el anuncio si encaja con cualquiera de las consultas.
+  const consultas = filtros.producto
+    ? [filtros.producto]
+    : consultasDeLotes(lotes);
+  const productoContexto = filtros.producto ?? lotes[0]?.producto ?? undefined;
+  const aceptados = obtenerAceptados();
+  const minimo = rangoRelevancia(filtros.relevancia_minima);
+  let ocultosPorRelevancia = 0;
 
   const mercadosSet = filtros.mercados ? new Set(filtros.mercados) : null;
   const incluirNorm = (filtros.incluir ?? [])
@@ -495,10 +564,23 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
       }
     }
 
-    if (filtros.excluir_ruido) {
-      if (esPosibleRuido(anuncio.titulo, productoContexto, filtros.excluir)) {
-        return false;
-      }
+    const ev = evaluarAnuncio(anuncio, {
+      producto: productoContexto,
+      consultas,
+      aceptados,
+      excluir: filtros.excluir,
+    });
+
+    if (filtros.excluir_ruido && ev.ruido.es_ruido) return false;
+
+    if (rangoRelevancia(ev.relevancia) < minimo) {
+      ocultosPorRelevancia += 1;
+      return false;
+    }
+
+    if (filtros.excluir_fuera_ue) {
+      const origen = deducirOrigen(anuncio).origen;
+      if (origen === "fuera_ue" || origen === "es_canarias") return false;
     }
 
     return true;
@@ -527,9 +609,12 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
     busqueda_ids: lotes.map((l) => l.id),
     lotes_no_encontrados: no_encontrados,
     producto: productoContexto ?? null,
+    consultas,
     total_antes: anuncios.length,
     total_despues: filtrados.length,
     descartados_ocultos,
+    ocultos_por_relevancia: ocultosPorRelevancia,
+    relevancia_minima: filtros.relevancia_minima,
     anuncios: filtrados,
   };
 }

@@ -3,7 +3,22 @@ import {
   type Listing,
   type SearchQuery,
 } from "../core/index.js";
-import { identificarAnuncio, MERCADOS_REGISTRY } from "./registry.js";
+import {
+  identificarAnuncio,
+  MERCADOS_REGISTRY,
+  paginaRinde,
+  type ControlRendimiento,
+  type TareaBusqueda,
+} from "./registry.js";
+import {
+  enfriamientoRestante,
+  esperarTurno,
+  guardarCache,
+  leerCache,
+  limpiarBloqueo,
+  POLITICA_RITMO,
+  registrarBloqueo,
+} from "./ritmo.js";
 
 const TIMEOUT_DIRECTO_MS = 8_000;
 const GARANTIA_CASH_CONVERTERS = "3 años de garantía";
@@ -17,6 +32,11 @@ export interface ResultadoFuenteDirecta {
   error: string | null;
   http_status: number | null;
   latencia_ms: number;
+  /** Peticiones HTTP reales realizadas (0 si salió de la caché). */
+  peticiones?: number;
+  desde_cache?: boolean;
+  bloqueado?: boolean;
+  pasadas_ejecutadas?: string[];
 }
 
 const ENTIDADES_HTML: Record<string, string> = {
@@ -956,64 +976,179 @@ export async function fetchHtmlPublico(
   }
 }
 
-export async function buscarDirectoCashConverters(
-  query: SearchQuery,
-): Promise<ResultadoFuenteDirecta> {
-  const inicio = Date.now();
-  const def = MERCADOS_REGISTRY.cashconverters;
-  const url = def.construirUrlBusqueda(query);
-  const limite = query.limite_por_mercado ?? 15;
+/**
+ * `fetchHtmlPublico` con ritmo educado por host (intervalo mínimo compartido
+ * entre procesos), caché corta en disco y enfriamiento tras verificación/CAPTCHA.
+ */
+export async function fetchHtmlConRitmo(
+  url: string,
+  dominiosPermitidos: readonly string[],
+): Promise<
+  | { ok: true; html: string; status: number; urlFinal: string; desde_cache: boolean }
+  | { ok: false; status: number | null; error: string; bloqueado: boolean }
+> {
+  const host = URL.canParse(url) ? new URL(url).hostname.toLowerCase() : "";
+  const politica = POLITICA_RITMO[host];
+  if (!politica) {
+    const r = await fetchHtmlPublico(url, dominiosPermitidos);
+    return r.ok
+      ? { ...r, desde_cache: false }
+      : { ...r, bloqueado: r.status === 403 || r.status === 429 };
+  }
 
-  const res = await fetchHtmlPublico(url, def.dominios);
-  const latencia_ms = Date.now() - inicio;
+  const cache = leerCache(url, politica.cache_ttl_ms);
+  if (cache) {
+    return { ok: true, html: cache, status: 200, urlFinal: url, desde_cache: true };
+  }
 
-  if (!res.ok) {
+  const restante = enfriamientoRestante(host);
+  if (restante > 0) {
+    const min = Math.ceil(restante / 60_000);
     return {
-      mercado: "cashconverters",
-      fuente_datos: "directo",
-      estado: "error",
-      url_consultada: url,
-      anuncios: [],
-      error: res.error,
-      http_status: res.status,
-      latencia_ms,
+      ok: false,
+      status: null,
+      bloqueado: true,
+      error: `${host} pidió una verificación (CAPTCHA) hace poco; Mercadillo no lo reintenta durante ${min} min más para no alargar el bloqueo. Usa la consulta_web del plan o SEARXNG_URL.`,
     };
   }
 
-  const anuncios = parsearHtmlCashConverters(res.html, limite);
-  if (anuncios.length === 0 && esPaginaVerificacion(res.html)) {
+  await esperarTurno(host, politica.intervalo_ms);
+  const r = await fetchHtmlPublico(url, dominiosPermitidos);
+  if (!r.ok) {
+    const bloqueado = r.status === 403 || r.status === 429;
+    if (bloqueado) registrarBloqueo(host, politica.enfriamiento_ms);
+    return { ...r, bloqueado };
+  }
+  if (esPaginaVerificacion(r.html)) {
+    registrarBloqueo(host, politica.enfriamiento_ms);
+    return {
+      ok: false,
+      status: r.status,
+      bloqueado: true,
+      error: `${MENSAJE_VERIFICACION_MANUAL} (enfriamiento de ${Math.round(politica.enfriamiento_ms / 60_000)} min activado)`,
+    };
+  }
+  limpiarBloqueo(host);
+  guardarCache(url, r.html);
+  return { ...r, desde_cache: false };
+}
+
+function dentroDeRango(anuncio: Listing, query: SearchQuery): boolean {
+  if (anuncio.precio_eur === null) return true;
+  if (query.precio_min_eur !== undefined && anuncio.precio_eur < query.precio_min_eur) {
+    return false;
+  }
+  if (query.precio_max_eur !== undefined && anuncio.precio_eur > query.precio_max_eur) {
+    return false;
+  }
+  return true;
+}
+
+function tareasPorDefecto(query: SearchQuery): TareaBusqueda[] {
+  return [
+    {
+      query,
+      paginas: 1,
+      limite: query.limite_por_mercado ?? 15,
+      etiqueta: "principal",
+    },
+  ];
+}
+
+/**
+ * Cash Converters por HTTP directo con paginación (`start`/`sz`) y varias pasadas.
+ */
+export async function buscarDirectoCashConverters(
+  query: SearchQuery,
+  tareas: TareaBusqueda[] = tareasPorDefecto(query),
+  control?: ControlRendimiento,
+): Promise<ResultadoFuenteDirecta> {
+  const inicio = Date.now();
+  const def = MERCADOS_REGISTRY.cashconverters;
+  const urlPrincipal = def.construirUrlBusqueda(query);
+  const dedup = new Map<string, Listing>();
+  let peticiones = 0;
+  let primerError: { error: string; status: number | null } | null = null;
+  let algunaOk = false;
+  let rindeAnterior = true;
+  const ejecutadas: string[] = [];
+
+  for (const tarea of tareas) {
+    if (tarea.condicional && control?.adaptativo && !rindeAnterior) continue;
+    ejecutadas.push(tarea.etiqueta);
+    const tamano = tarea.tamano ?? (tarea.limite > 24 || tarea.paginas > 1 ? 60 : undefined);
+    let aportados = 0;
+    for (let pagina = 1; pagina <= tarea.paginas && aportados < tarea.limite; pagina++) {
+      const url = def.construirUrlBusqueda(tarea.query, { pagina, tamano });
+      const res = await fetchHtmlConRitmo(url, def.dominios);
+      peticiones += 1;
+      if (!res.ok) {
+        primerError ??= { error: res.error, status: res.status };
+        break;
+      }
+      const parseados = parsearHtmlCashConverters(res.html, 500);
+      if (parseados.length === 0 && esPaginaVerificacion(res.html)) {
+        primerError ??= { error: MENSAJE_VERIFICACION_MANUAL, status: res.status };
+        break;
+      }
+      algunaOk = true;
+      const nuevosLista: Listing[] = [];
+      for (const a of parseados) {
+        if (aportados >= tarea.limite) break;
+        if (dedup.has(a.id) || !dentroDeRango(a, tarea.query)) continue;
+        dedup.set(a.id, a);
+        aportados += 1;
+        nuevosLista.push(a);
+      }
+      rindeAnterior = paginaRinde(control, nuevosLista);
+      if (nuevosLista.length === 0 || (tamano !== undefined && parseados.length < tamano)) break;
+      if (control?.adaptativo && !rindeAnterior) break;
+    }
+  }
+
+  const latencia_ms = Date.now() - inicio;
+  if (!algunaOk && primerError) {
     return {
       mercado: "cashconverters",
       fuente_datos: "directo",
       estado: "error",
-      url_consultada: res.urlFinal,
+      url_consultada: urlPrincipal,
       anuncios: [],
-      error: MENSAJE_VERIFICACION_MANUAL,
-      http_status: res.status,
+      error: primerError.error,
+      http_status: primerError.status,
       latencia_ms,
+      peticiones,
+      pasadas_ejecutadas: ejecutadas,
     };
   }
   return {
     mercado: "cashconverters",
     fuente_datos: "directo",
     estado: "ok",
-    url_consultada: res.urlFinal,
-    anuncios,
+    url_consultada: urlPrincipal,
+    anuncios: Array.from(dedup.values()),
     error: null,
-    http_status: res.status,
+    http_status: 200,
     latencia_ms,
+    peticiones,
+    pasadas_ejecutadas: ejecutadas,
   };
 }
 
+/**
+ * Milanuncios por HTTP directo: una sola petición con los filtros de precio y
+ * orden en la URL (`desde`, `hasta`, `orden`).
+ */
 export async function buscarDirectoMilanuncios(
   query: SearchQuery,
+  tareas: TareaBusqueda[] = tareasPorDefecto(query),
 ): Promise<ResultadoFuenteDirecta> {
   const inicio = Date.now();
   const def = MERCADOS_REGISTRY.milanuncios;
   const url = def.construirUrlBusqueda(query);
-  const limite = query.limite_por_mercado ?? 15;
+  const limite = Math.max(...tareas.map((t) => t.limite), 1);
 
-  const res = await fetchHtmlPublico(url, def.dominios);
+  const res = await fetchHtmlConRitmo(url, def.dominios);
   const latencia_ms = Date.now() - inicio;
 
   if (!res.ok) {
@@ -1026,10 +1161,14 @@ export async function buscarDirectoMilanuncios(
       error: res.error,
       http_status: res.status,
       latencia_ms,
+      peticiones: 1,
+      bloqueado: res.bloqueado,
     };
   }
 
-  const anuncios = parsearHtmlMilanuncios(res.html, limite);
+  const anuncios = parsearHtmlMilanuncios(res.html, 500)
+    .filter((a) => dentroDeRango(a, query))
+    .slice(0, limite);
   if (anuncios.length === 0 && esPaginaVerificacion(res.html)) {
     return {
       mercado: "milanuncios",
@@ -1040,6 +1179,8 @@ export async function buscarDirectoMilanuncios(
       error: MENSAJE_VERIFICACION_MANUAL,
       http_status: res.status,
       latencia_ms,
+      peticiones: 1,
+      bloqueado: true,
     };
   }
   return {
@@ -1051,5 +1192,7 @@ export async function buscarDirectoMilanuncios(
     error: null,
     http_status: res.status,
     latencia_ms,
+    peticiones: res.desde_cache ? 0 : 1,
+    desde_cache: res.desde_cache,
   };
 }

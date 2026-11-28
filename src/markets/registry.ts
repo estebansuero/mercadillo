@@ -21,8 +21,56 @@ export interface DefinicionMercado {
   readonly rutaAnuncio: RegExp;
   readonly soportaDirecto: boolean;
   readonly filtrosUrl: FiltrosUrlSoportados;
-  construirUrlBusqueda(query: SearchQuery): string;
+  /**
+   * URL pública de resultados. `pagina` (1-based) y `tamano` solo se aplican en
+   * mercados con paginación por URL (Vinted, eBay, Cash Converters).
+   */
+  construirUrlBusqueda(query: SearchQuery, paginacion?: PaginacionUrl): string;
+  /** Si la plataforma admite paginación por URL. */
+  readonly paginacionUrl: boolean;
   construirConsultaWeb(query: SearchQuery): string;
+}
+
+export interface PaginacionUrl {
+  pagina?: number;
+  tamano?: number;
+}
+
+/**
+ * Una pasada de búsqueda dentro de un mercado: la consulta (con su orden, franja
+ * de precio o traducción), cuántas páginas recorrer y cuántos anuncios nuevos aportar.
+ */
+export interface TareaBusqueda {
+  query: SearchQuery;
+  paginas: number;
+  limite: number;
+  tamano?: number;
+  etiqueta: string;
+  /** En profundidad `auto`, solo se ejecuta si la pasada anterior aún aportaba anuncios relevantes. */
+  condicional?: boolean;
+}
+
+/**
+ * Control de rendimiento de la búsqueda adaptativa: decide si merece la pena
+ * pedir otra página o pasada según cuántos anuncios relevantes nuevos aportó la última.
+ */
+export interface ControlRendimiento {
+  adaptativo: boolean;
+  esRelevante: (titulo: string) => boolean;
+  minimoRelevantes: number;
+  proporcionMinima: number;
+}
+
+export function paginaRinde(
+  control: ControlRendimiento | undefined,
+  nuevos: { titulo: string }[],
+): boolean {
+  if (!control) return nuevos.length > 0;
+  const relevantes = nuevos.filter((a) => control.esRelevante(a.titulo)).length;
+  return (
+    relevantes >= control.minimoRelevantes &&
+    relevantes / Math.max(1, nuevos.length) >= control.proporcionMinima
+  );
 }
 
 export interface AnuncioIdentificado {
@@ -121,6 +169,9 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: false,
     },
+    // Sin paginación por URL (scroll con «Cargar más» tras el banner de cookies):
+    // la profundidad se consigue con varias pasadas (orden y franjas de precio).
+    paginacionUrl: false,
     construirUrlBusqueda(query) {
       const ordenMap: Record<OrdenBusqueda, string> = {
         relevancia: "most_relevance",
@@ -154,7 +205,8 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: false,
     },
-    construirUrlBusqueda(query) {
+    paginacionUrl: true,
+    construirUrlBusqueda(query, paginacion) {
       const ordenMap: Record<OrdenBusqueda, string> = {
         relevancia: "relevance",
         recientes: "newest_first",
@@ -168,6 +220,10 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
         price_to:
           query.precio_max_eur !== undefined ? String(query.precio_max_eur) : undefined,
         order: query.orden ? ordenMap[query.orden] : undefined,
+        page:
+          paginacion?.pagina && paginacion.pagina > 1
+            ? String(paginacion.pagina)
+            : undefined,
       });
     },
     construirConsultaWeb(query) {
@@ -189,6 +245,8 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: true,
     },
+    // Una sola página por búsqueda (sin paginación).
+    paginacionUrl: false,
     construirUrlBusqueda(query) {
       const slugProducto = slugificar(query.producto);
       const slugLocalidad = query.localidad ? slugificar(query.localidad) : "";
@@ -230,12 +288,17 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: false,
     },
-    construirUrlBusqueda(query) {
+    paginacionUrl: true,
+    construirUrlBusqueda(query, paginacion) {
       const ordenMap: Record<OrdenBusqueda, string> = {
         relevancia: "12",
         recientes: "10",
         baratos: "15",
       };
+      // eBay solo admite 60, 120 o 240 resultados por página.
+      const ipg = paginacion?.tamano
+        ? [60, 120, 240].find((n) => n >= (paginacion.tamano as number)) ?? 240
+        : undefined;
       return crearUrl("https://www.ebay.es/sch/i.html", {
         _nkw: query.producto,
         LH_ItemCondition: "3000",
@@ -244,6 +307,11 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
         _udhi:
           query.precio_max_eur !== undefined ? String(query.precio_max_eur) : undefined,
         _sop: query.orden ? ordenMap[query.orden] : undefined,
+        _ipg: ipg && ipg !== 60 ? String(ipg) : undefined,
+        _pgn:
+          paginacion?.pagina && paginacion.pagina > 1
+            ? String(paginacion.pagina)
+            : undefined,
       });
     },
     construirConsultaWeb(query) {
@@ -264,12 +332,15 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: false,
     },
-    construirUrlBusqueda(query) {
+    paginacionUrl: true,
+    construirUrlBusqueda(query, paginacion) {
       const ordenMap: Record<OrdenBusqueda, string | undefined> = {
         relevancia: undefined,
         recientes: "Novedad Tienda Desde",
         baratos: "price-low-to-high",
       };
+      const tamano = paginacion?.tamano ? Math.min(60, Math.max(12, paginacion.tamano)) : undefined;
+      const pagina = paginacion?.pagina ?? 1;
       return crearUrl("https://www.cashconverters.es/es/es/search/", {
         q: query.producto,
         pmin:
@@ -277,6 +348,8 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
         pmax:
           query.precio_max_eur !== undefined ? String(query.precio_max_eur) : undefined,
         srule: query.orden ? ordenMap[query.orden] : undefined,
+        start: tamano && pagina > 1 ? String((pagina - 1) * tamano) : undefined,
+        sz: tamano ? String(tamano) : undefined,
       });
     },
     construirConsultaWeb(query) {

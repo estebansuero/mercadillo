@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,10 @@ import {
 import {
   identificarAnuncio,
   MERCADOS_REGISTRY,
+  paginaRinde,
   type AnuncioIdentificado,
+  type ControlRendimiento,
+  type TareaBusqueda,
 } from "../markets/registry.js";
 import {
   decodificarEntidadesHtml,
@@ -22,9 +26,16 @@ import {
   parsearHtmlCashConverters,
   parsearHtmlMilanuncios,
 } from "../markets/parsers.js";
+import {
+  enfriamientoRestante,
+  esperarTurno,
+  POLITICA_RITMO,
+  registrarBloqueo,
+} from "../markets/ritmo.js";
 
 const TIMEOUT_NAVEGADOR_MS = 15_000;
 const ESPERA_RENDER_MS = 4_500;
+const PAUSA_ENTRE_PAGINAS_MS = 900;
 
 export type ModoNavegadorEfectivo = "headless" | "minimizado" | "visible";
 
@@ -68,6 +79,10 @@ export interface ResultadoBusquedaNavegador {
   error: string | null;
   http_status: number | null;
   latencia_ms: number;
+  /** Cargas de página realizadas (paginación + pasadas extra). */
+  peticiones?: number;
+  /** Pasadas realmente ejecutadas (en `auto` se omiten las que ya no rinden). */
+  pasadas_ejecutadas?: string[];
 }
 
 export interface ResultadoInspeccionNavegador {
@@ -318,31 +333,97 @@ function normalizarImagenEbay(url: string): string {
   return url;
 }
 
-async function minimizarVentanaCdp(browser: Browser): Promise<void> {
+/**
+ * Navegadores lanzados sin ninguna ventana (`--no-startup-window`): sus páginas se
+ * crean por CDP en una ventana nueva minimizada y en segundo plano, de modo que
+ * Chrome nunca toma el foco del teclado ni pasa a primer plano en la barra de tareas.
+ */
+const navegadoresSinVentana = new WeakSet<Browser>();
+
+/**
+ * Lanza Chrome/Edge con interfaz real (no headless: Wallapop y eBay bloquean el
+ * modo headless) pero sin crear ninguna ventana, y conecta Puppeteer por CDP.
+ */
+async function lanzarSinVentana(
+  ejecutable: string,
+  userDataDir: string,
+  baseArgs: string[],
+): Promise<{ browser: Browser; proceso: ChildProcess }> {
+  const proceso = spawn(
+    ejecutable,
+    [
+      ...baseArgs,
+      `--user-data-dir=${userDataDir}`,
+      "--remote-debugging-port=0",
+      "--no-startup-window",
+      // La ventana minimizada no está visible: evita que Chrome congele la página.
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "--disable-background-timer-throttling",
+    ],
+    { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
+  );
   try {
-    const pages = await browser.pages();
-    const targetPage = pages[0];
-    if (!targetPage) return;
-    const cdp = await targetPage.createCDPSession();
-    try {
-      const { windowId } = await cdp.send("Browser.getWindowForTarget");
-      await cdp.send("Browser.setWindowBounds", {
-        windowId,
-        bounds: { windowState: "minimized" },
+    const endpoint = await new Promise<string>((resolve, reject) => {
+      let buffer = "";
+      const temporizador = setTimeout(
+        () => reject(new Error("Chrome no expuso el endpoint de DevTools a tiempo.")),
+        15_000,
+      );
+      proceso.once("exit", (code) => {
+        clearTimeout(temporizador);
+        reject(new Error(`Chrome terminó al arrancar (código ${code}).`));
       });
-    } finally {
-      await cdp.detach().catch(() => {});
-    }
-  } catch {
-    // Nunca falla la ejecución si el gestor de ventanas no soporta minimizar por CDP
+      proceso.stderr?.on("data", (d: Buffer) => {
+        buffer += d.toString();
+        const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m?.[1]) {
+          clearTimeout(temporizador);
+          resolve(m[1]);
+        }
+      });
+    });
+    const browser = await puppeteer.connect({
+      browserWSEndpoint: endpoint,
+      defaultViewport: { width: 1280, height: 900 },
+    });
+    navegadoresSinVentana.add(browser);
+    return { browser, proceso };
+  } catch (err) {
+    proceso.kill();
+    throw err;
+  }
+}
+
+/** Crea una página sin robar el foco cuando el navegador se lanzó sin ventana. */
+async function nuevaPagina(browser: Browser): Promise<Page> {
+  if (!navegadoresSinVentana.has(browser)) return browser.newPage();
+  const sesion = await browser.target().createCDPSession();
+  try {
+    const { targetId } = (await sesion.send("Target.createTarget", {
+      url: "about:blank",
+      newWindow: true,
+      background: true,
+      windowState: "minimized",
+    } as never)) as { targetId: string };
+    const target = await browser.waitForTarget(
+      (t) => (t as unknown as { _targetId?: string })._targetId === targetId,
+      { timeout: 10_000 },
+    );
+    const page = await target.page();
+    if (!page) throw new Error("No se pudo abrir la pestaña en segundo plano.");
+    return page;
+  } finally {
+    await sesion.detach().catch(() => {});
   }
 }
 
 /**
  * Ejecuta una función con una instancia efímera y aislada del navegador local
  * del sistema (perfil temporal limpio en `os.tmpdir()` que se elimina al cerrar).
- * Si `modo` es `"minimizado"` o `"visible"` y el lanzamiento con interfaz falla
- * (p. ej. servidor sin GUI), cae con elegancia a `headless: true`.
+ * - `minimizado`: Chrome con interfaz real pero sin ventanas visibles ni robo de foco.
+ * - `visible`: ventana normal (depuración).
+ * - Si el lanzamiento con interfaz falla (p. ej. servidor sin GUI), cae a `headless`.
  */
 export async function conNavegadorSistema<T>(
   fn: (browser: Browser, modoReal: ModoNavegadorEfectivo) => Promise<T>,
@@ -367,39 +448,37 @@ export async function conNavegadorSistema<T>(
   ];
 
   let browser: Browser;
+  let proceso: ChildProcess | null = null;
   let modoReal: ModoNavegadorEfectivo = modo;
 
-  if (modo === "headless") {
-    browser = await puppeteer.launch({
-      executablePath: info.ejecutable,
+  const lanzarHeadless = () =>
+    puppeteer.launch({
+      executablePath: info.ejecutable as string,
       headless: true,
       userDataDir,
       args: [...baseArgs, "--disable-gpu"],
     });
+
+  if (modo === "headless") {
+    browser = await lanzarHeadless();
+  } else if (modo === "minimizado") {
+    try {
+      ({ browser, proceso } = await lanzarSinVentana(info.ejecutable, userDataDir, baseArgs));
+    } catch {
+      modoReal = "headless";
+      browser = await lanzarHeadless();
+    }
   } else {
-    const headedArgs =
-      modo === "minimizado"
-        ? [...baseArgs, "--start-minimized", "--window-position=-2400,-2400"]
-        : baseArgs;
     try {
       browser = await puppeteer.launch({
         executablePath: info.ejecutable,
         headless: false,
         userDataDir,
-        args: headedArgs,
+        args: baseArgs,
       });
-      if (modo === "minimizado") {
-        await minimizarVentanaCdp(browser);
-      }
     } catch {
-      // Fallback limpio a headless en entornos sin GUI
       modoReal = "headless";
-      browser = await puppeteer.launch({
-        executablePath: info.ejecutable,
-        headless: true,
-        userDataDir,
-        args: [...baseArgs, "--disable-gpu"],
-      });
+      browser = await lanzarHeadless();
     }
   }
 
@@ -407,6 +486,10 @@ export async function conNavegadorSistema<T>(
     return await fn(browser, modoReal);
   } finally {
     await browser.close().catch(() => {});
+    if (proceso && proceso.exitCode === null) {
+      await new Promise((r) => setTimeout(r, 300));
+      if (proceso.exitCode === null) proceso.kill();
+    }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
     } catch {
@@ -419,7 +502,7 @@ async function prepararPagina(
   browser: Browser,
   bloquearImagenes = true,
 ): Promise<Page> {
-  const page = await browser.newPage();
+  const page = await nuevaPagina(browser);
   await page.setViewport({ width: 1280, height: 900 });
   await page.setExtraHTTPHeaders({
     "Accept-Language": "es-ES,es;q=0.9",
@@ -998,119 +1081,221 @@ export async function buscarEnNavegadorMercado(
   query: SearchQuery,
   browserExterno?: Browser,
   modoOverride?: ModoNavegadorEfectivo,
+  tareasEntrada?: TareaBusqueda[],
+  control?: ControlRendimiento,
 ): Promise<ResultadoBusquedaNavegador> {
   const def = MERCADOS_REGISTRY[mercado];
-  const url = def.construirUrlBusqueda(query);
-  const limite = query.limite_por_mercado ?? 15;
+  const urlPrincipal = def.construirUrlBusqueda(query);
+  const tareas: TareaBusqueda[] = tareasEntrada?.length
+    ? tareasEntrada
+    : [
+        {
+          query,
+          paginas: 1,
+          limite: query.limite_por_mercado ?? 15,
+          etiqueta: "principal",
+        },
+      ];
   const inicio = Date.now();
+
+  /** Carga una URL en la pestaña y devuelve los anuncios parseados o el bloqueo. */
+  const cargarPagina = async (
+    page: Page,
+    url: string,
+  ): Promise<
+    | { ok: true; anuncios: Listing[]; status: number | null; url: string }
+    | { ok: false; bloqueado: boolean; error: string; status: number | null; url: string }
+  > => {
+    const res = await page.goto(url, {
+      waitUntil: "domcontentloaded",
+      timeout: TIMEOUT_NAVEGADOR_MS,
+    });
+    const status = res?.status() ?? null;
+    const tituloInicial = await page.title().catch(() => "");
+    const htmlInicial = await page.content().catch(() => "");
+    const bloqueoInicial = detectarBloqueoNavegador(status, tituloInicial, htmlInicial);
+    if (bloqueoInicial.bloqueado) {
+      return {
+        ok: false,
+        bloqueado: true,
+        error: bloqueoInicial.motivo ?? "Bloqueo detectado",
+        status,
+        url: page.url(),
+      };
+    }
+
+    await page
+      .waitForSelector(selectorBusquedaPorMercado(mercado), {
+        timeout: ESPERA_RENDER_MS,
+      })
+      .catch(() => {});
+
+    // Wallapop hidrata precios/imágenes de tarjetas justo tras insertar los enlaces
+    if (mercado === "wallapop") {
+      await new Promise((r) => setTimeout(r, 800));
+    }
+
+    const titulo = await page.title().catch(() => tituloInicial);
+    const html = await page.content().catch(() => htmlInicial);
+    const bloqueoFinal = detectarBloqueoNavegador(status, titulo, html);
+    if (bloqueoFinal.bloqueado) {
+      return {
+        ok: false,
+        bloqueado: true,
+        error: bloqueoFinal.motivo ?? "Bloqueo detectado",
+        status,
+        url: page.url(),
+      };
+    }
+
+    if (mercado === "milanuncios" || mercado === "cashconverters") {
+      const parseados =
+        mercado === "milanuncios"
+          ? parsearHtmlMilanuncios(html, 500)
+          : parsearHtmlCashConverters(html, 500);
+      return {
+        ok: true,
+        anuncios: parseados.map((a) => ({ ...a, fuente_datos: "navegador" as const })),
+        status,
+        url: page.url(),
+      };
+    }
+
+    const tarjetas = await extraerTarjetasEnPagina(page, mercado);
+    const anuncios: Listing[] = [];
+    const vistos = new Set<string>();
+    for (const tarjeta of tarjetas) {
+      const parsed =
+        mercado === "vinted"
+          ? parsearTarjetaVinted(tarjeta)
+          : mercado === "wallapop"
+            ? parsearTarjetaWallapop(tarjeta)
+            : parsearTarjetaEbay(tarjeta);
+      if (!parsed || vistos.has(parsed.id)) continue;
+      vistos.add(parsed.id);
+      anuncios.push(parsed);
+    }
+    return { ok: true, anuncios, status, url: page.url() };
+  };
 
   const ejecutar = async (browser: Browser): Promise<ResultadoBusquedaNavegador> => {
     const page = await prepararPagina(browser, true);
+    const dedup = new Map<string, Listing>();
+    let peticiones = 0;
+    let algunaOk = false;
+    let primerFallo: { bloqueado: boolean; error: string; status: number | null; url: string } | null =
+      null;
+    let ultimoStatus: number | null = null;
+    let urlConsultada = urlPrincipal;
+    let rindeAnterior = true;
+    const ejecutadas: string[] = [];
+
     try {
-      const res = await page.goto(url, {
-        waitUntil: "domcontentloaded",
-        timeout: TIMEOUT_NAVEGADOR_MS,
-      });
-      const status = res?.status() ?? null;
-      const tituloInicial = await page.title().catch(() => "");
-      const htmlInicial = await page.content().catch(() => "");
+      for (const tarea of tareas) {
+        if (tarea.condicional && control?.adaptativo && !rindeAnterior) continue;
+        ejecutadas.push(tarea.etiqueta);
+        const paginas = def.paginacionUrl ? Math.max(1, tarea.paginas) : 1;
+        let aportados = 0;
+        for (let pagina = 1; pagina <= paginas && aportados < tarea.limite; pagina++) {
+          if (peticiones > 0) {
+            // Pausa educada entre cargas en el mismo mercado.
+            await new Promise((r) => setTimeout(r, PAUSA_ENTRE_PAGINAS_MS + Math.floor(Math.random() * 500)));
+          }
+          const url = def.construirUrlBusqueda(tarea.query, {
+            pagina,
+            tamano: tarea.tamano,
+          });
+          const politica = POLITICA_RITMO[def.dominio];
+          if (politica) {
+            const restante = enfriamientoRestante(def.dominio);
+            if (restante > 0) {
+              primerFallo ??= {
+                bloqueado: true,
+                error: `${def.nombre} bloqueó una búsqueda hace poco; Mercadillo no reintenta durante ${Math.ceil(restante / 60_000)} min para no alargar el bloqueo.`,
+                status: null,
+                url,
+              };
+              break;
+            }
+            await esperarTurno(def.dominio, politica.intervalo_ms);
+          }
+          peticiones += 1;
+          let res: Awaited<ReturnType<typeof cargarPagina>>;
+          try {
+            res = await cargarPagina(page, url);
+          } catch (err) {
+            res = {
+              ok: false,
+              bloqueado: false,
+              error: err instanceof Error ? err.message : "Error al buscar con el navegador local.",
+              status: null,
+              url,
+            };
+          }
+          if (!res.ok) {
+            primerFallo ??= res;
+            // Un bloqueo corta todo el mercado: insistir no ayuda.
+            if (res.bloqueado) {
+              if (politica) registrarBloqueo(def.dominio, politica.enfriamiento_ms);
+              break;
+            }
+            continue;
+          }
+          algunaOk = true;
+          ultimoStatus = res.status;
+          if (peticiones === 1) urlConsultada = res.url;
+          const nuevosLista: Listing[] = [];
+          for (const a of res.anuncios) {
+            if (aportados >= tarea.limite) break;
+            if (dedup.has(a.id)) continue;
+            dedup.set(a.id, a);
+            aportados += 1;
+            nuevosLista.push(a);
+          }
+          rindeAnterior = paginaRinde(control, nuevosLista);
+          // Página sin anuncios nuevos: no hay más resultados en esta pasada.
+          if (nuevosLista.length === 0) break;
+          // Modo auto: si la página ya casi no trae anuncios relevantes, no pidas la siguiente.
+          if (control?.adaptativo && !rindeAnterior) break;
+        }
+        if (primerFallo?.bloqueado) break;
+      }
 
-      const bloqueoInicial = detectarBloqueoNavegador(
-        status,
-        tituloInicial,
-        htmlInicial,
-      );
-      if (bloqueoInicial.bloqueado) {
+      if (!algunaOk && primerFallo) {
         return {
           mercado,
           fuente_datos: "navegador",
-          estado: "bloqueado",
-          url_consultada: page.url(),
+          estado: primerFallo.bloqueado ? "bloqueado" : "error",
+          url_consultada: primerFallo.url,
           anuncios: [],
-          error: bloqueoInicial.motivo,
-          http_status: status,
+          error: primerFallo.error,
+          http_status: primerFallo.status,
           latencia_ms: Date.now() - inicio,
+          peticiones,
+          pasadas_ejecutadas: ejecutadas,
         };
-      }
-
-      await page
-        .waitForSelector(selectorBusquedaPorMercado(mercado), {
-          timeout: ESPERA_RENDER_MS,
-        })
-        .catch(() => {});
-
-      // Wallapop hidrata precios/imágenes de tarjetas justo tras insertar los enlaces
-      if (mercado === "wallapop") {
-        await new Promise((r) => setTimeout(r, 800));
-      }
-
-      const titulo = await page.title().catch(() => tituloInicial);
-      const html = await page.content().catch(() => htmlInicial);
-      const bloqueoFinal = detectarBloqueoNavegador(status, titulo, html);
-      if (bloqueoFinal.bloqueado) {
-        return {
-          mercado,
-          fuente_datos: "navegador",
-          estado: "bloqueado",
-          url_consultada: page.url(),
-          anuncios: [],
-          error: bloqueoFinal.motivo,
-          http_status: status,
-          latencia_ms: Date.now() - inicio,
-        };
-      }
-
-      if (mercado === "milanuncios" || mercado === "cashconverters") {
-        const parseados =
-          mercado === "milanuncios"
-            ? parsearHtmlMilanuncios(html, limite)
-            : parsearHtmlCashConverters(html, limite);
-        const anuncios = parseados.map((a) => ({
-          ...a,
-          fuente_datos: "navegador" as const,
-        }));
-        return {
-          mercado,
-          fuente_datos: "navegador",
-          estado: "ok",
-          url_consultada: page.url(),
-          anuncios,
-          error: null,
-          http_status: status,
-          latencia_ms: Date.now() - inicio,
-        };
-      }
-
-      const tarjetas = await extraerTarjetasEnPagina(page, mercado);
-      const dedup = new Map<string, Listing>();
-      for (const tarjeta of tarjetas) {
-        if (dedup.size >= limite) break;
-        const parsed =
-          mercado === "vinted"
-            ? parsearTarjetaVinted(tarjeta)
-            : mercado === "wallapop"
-              ? parsearTarjetaWallapop(tarjeta)
-              : parsearTarjetaEbay(tarjeta);
-        if (!parsed || dedup.has(parsed.id)) continue;
-        dedup.set(parsed.id, parsed);
       }
 
       return {
         mercado,
         fuente_datos: "navegador",
         estado: "ok",
-        url_consultada: page.url(),
+        url_consultada: urlConsultada,
         anuncios: Array.from(dedup.values()),
-        error: null,
-        http_status: status,
+        error: primerFallo?.bloqueado
+          ? `Bloqueo parcial tras ${dedup.size} anuncios: ${primerFallo.error}`
+          : null,
+        http_status: ultimoStatus,
         latencia_ms: Date.now() - inicio,
+        peticiones,
+        pasadas_ejecutadas: ejecutadas,
       };
     } catch (err) {
       return {
         mercado,
         fuente_datos: "navegador",
         estado: "error",
-        url_consultada: url,
+        url_consultada: urlPrincipal,
         anuncios: [],
         error:
           err instanceof Error
@@ -1118,6 +1303,7 @@ export async function buscarEnNavegadorMercado(
             : "Error al buscar con el navegador local.",
         http_status: null,
         latencia_ms: Date.now() - inicio,
+        peticiones,
       };
     } finally {
       await page.close().catch(() => {});
@@ -1136,7 +1322,7 @@ export async function buscarEnNavegadorMercado(
       mercado,
       fuente_datos: "navegador",
       estado: "error",
-      url_consultada: url,
+      url_consultada: urlPrincipal,
       anuncios: [],
       error:
         err instanceof Error

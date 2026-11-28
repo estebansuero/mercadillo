@@ -1,9 +1,18 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { parseArgs } from "node:util";
+import * as z from "zod/v4";
 import { ZodError } from "zod/v4";
 import {
+  aceptarAnuncios,
   analizarMercado,
+  construirRevisionAgente,
+  consultasDeLotes,
+  NIVELES_RELEVANCIA,
+  obtenerAceptados,
+  ProfundidadSchema,
+  type AnalisisMercado,
+  type NivelRelevancia,
   compararAnuncios,
   descartarAnuncios,
   estimarCostePlataforma,
@@ -69,10 +78,10 @@ const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MC
 
 Uso
   mercadillo preparar "producto" [filtros] [--format json|markdown]
-  mercadillo buscar "producto" [filtros] [--limite N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
-  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--orden baratos|recientes|relevancia] [--modalidad envio|recogida] [--format json|markdown]
-  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--producto X] [--format json|markdown]
+  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
+  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--max-resultados N] [--format json|markdown]
   mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
   mercadillo estimar <mercado> <precio> [--modalidad envio|recogida] [--format json|markdown]
   mercadillo descartar <url_o_id...> [--format json|markdown]
@@ -87,9 +96,16 @@ Filtros de búsqueda (preparar, buscar)
   --localidad X        Ciudad o provincia
   --excluir a,b        Palabras a excluir (separadas por comas o repitiendo la opción)
   --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
+  --profundidad P      auto (por defecto: pagina mientras aparezcan anuncios relevantes y para sola) | maxima (agota todas las páginas y pasadas)
+  --alt "consulta"     Consulta alternativa (traducción/sinónimo) para Vinted; repetible (máx. 4)
   --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)
   --modo-navegador M   ${MODOS_NAVEGADOR.join(" | ")} (por defecto: auto; env: MERCADILLO_NAVEGADOR_MODO)
   --format F           ${FORMATOS_SALIDA.join(" | ")} (por defecto: json)
+
+Filtro de relevancia en 2 capas
+  1. Filtro básico automático: cada anuncio sale como alta / dudosa / baja (otro modelo, variante Pro/Mini/Ti,
+     capacidad o talla distinta). Los «baja» no entran en la mediana ni se etiquetan como chollo.
+  2. Revisión del agente: lee los dudosos y usa "filtrar --aceptar" / "--descartar".
 
 Arquitectura (5 de 5 mercados en vivo sin API keys)
   - HTTP directo gratuito: Milanuncios y Cash Converters.
@@ -263,6 +279,7 @@ function parsearConsultaComun(
     sinRuido?: boolean;
     sinNavegador?: boolean;
     modoNavegador?: boolean;
+    profundidad?: boolean;
   } = {},
 ) {
   const { values, positionals } = parseArgs({
@@ -281,6 +298,13 @@ function parsearConsultaComun(
       ...(extras.sinRuido ? { "sin-ruido": { type: "boolean" } } : {}),
       ...(extras.sinNavegador ? { "sin-navegador": { type: "boolean" } } : {}),
       ...(extras.modoNavegador ? { "modo-navegador": { type: "string" } } : {}),
+      ...(extras.profundidad
+        ? {
+            profundidad: { type: "string" },
+            alt: { type: "string", multiple: true },
+            "max-resultados": { type: "string" },
+          }
+        : {}),
     },
     allowPositionals: true,
   });
@@ -316,6 +340,17 @@ function parsearConsultaComun(
       ? { usar_navegador: !Boolean(values["sin-navegador"]) }
       : {}),
     ...(modoNavegador !== undefined ? { modo_navegador: modoNavegador } : {}),
+    ...(extras.profundidad && values.profundidad
+      ? { profundidad: ProfundidadSchema.parse(String(values.profundidad).trim().toLowerCase()) }
+      : {}),
+    ...(extras.profundidad && Array.isArray(values.alt) && values.alt.length > 0
+      ? {
+          consultas_alternativas: (values.alt as string[])
+            .map((a) => a.trim())
+            .filter(Boolean)
+            .slice(0, 4),
+        }
+      : {}),
   };
 
   return {
@@ -323,7 +358,16 @@ function parsearConsultaComun(
     formato: parsearFormato(values.format as string | undefined),
     modalidad: parsearModalidad(values.modalidad as string | undefined),
     sinRuido: Boolean(values["sin-ruido"]),
+    maxResultados:
+      parsearNumero(values["max-resultados"] as string | undefined, "max-resultados", true) ?? 40,
   };
+}
+
+/** Devuelve los N mejores anuncios; el lote completo queda en sesión. */
+function recortar(analisis: AnalisisMercado, max: number): AnalisisMercado {
+  return analisis.anuncios.length <= max
+    ? analisis
+    : { ...analisis, anuncios: analisis.anuncios.slice(0, max) };
 }
 
 async function ejecutar(argv: string[]): Promise<void> {
@@ -362,7 +406,7 @@ async function ejecutar(argv: string[]): Promise<void> {
     }
 
     case "buscar": {
-      const { query, formato, modalidad, sinRuido } = parsearConsultaComun(
+      const { query, formato, modalidad, sinRuido, maxResultados } = parsearConsultaComun(
         args,
         {
           limite: true,
@@ -370,6 +414,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           sinRuido: true,
           sinNavegador: true,
           modoNavegador: true,
+          profundidad: true,
         },
       );
       const resultado = await buscarEnFuentes(query);
@@ -378,13 +423,17 @@ async function ejecutar(argv: string[]): Promise<void> {
         mercados: query.mercados,
         consulta: query,
       });
-      const analisis = analizarMercado(resultado.anuncios, {
+      const analisisCompleto = analizarMercado(resultado.anuncios, {
         producto: query.producto,
+        consultas: resultado.consultas,
+        aceptados: obtenerAceptados(),
         presupuesto_eur: query.precio_max_eur,
         excluir: query.excluir,
         excluir_ruido: sinRuido,
         modalidad,
       });
+      const revision = construirRevisionAgente(analisisCompleto);
+      const analisis = recortar(analisisCompleto, maxResultados);
       console.log(
         formatearBusqueda(
           {
@@ -396,6 +445,10 @@ async function ejecutar(argv: string[]): Promise<void> {
             fuentes: resultado.fuentes,
             mercados_sin_acceso_directo: resultado.mercados_sin_acceso_directo,
             analisis,
+            revision,
+            profundidad: resultado.profundidad,
+            duracion_ms: resultado.duracion_ms,
+            total_lote: resultado.anuncios.length,
             plan: resultado.plan,
             aviso: resultado.aviso,
           },
@@ -470,6 +523,11 @@ async function ejecutar(argv: string[]): Promise<void> {
           mercado: { type: "string", multiple: true },
           "solo-precio": { type: "boolean" },
           "sin-ruido": { type: "boolean" },
+          relevancia: { type: "string" },
+          aceptar: { type: "string", multiple: true },
+          descartar: { type: "string", multiple: true },
+          "solo-ue": { type: "boolean" },
+          "max-resultados": { type: "string" },
           orden: { type: "string" },
           modalidad: { type: "string" },
           format: { type: "string" },
@@ -481,6 +539,11 @@ async function ejecutar(argv: string[]): Promise<void> {
       const modalidad = parsearModalidad(values.modalidad);
       const incluir = parsearLista(values.incluir);
       const excluir = parsearLista(values.excluir);
+      const relevanciaMinima = values.relevancia
+        ? (z.enum(NIVELES_RELEVANCIA).parse(values.relevancia.trim().toLowerCase()) as NivelRelevancia)
+        : "dudosa";
+      const maxResultados =
+        parsearNumero(values["max-resultados"], "max-resultados", true) ?? 40;
 
       const resultado = filtrarLotes({
         busqueda_ids: positionals,
@@ -492,6 +555,10 @@ async function ejecutar(argv: string[]): Promise<void> {
         solo_con_precio: Boolean(values["solo-precio"]),
         excluir_ruido: Boolean(values["sin-ruido"]),
         orden: parsearOrden(values.orden),
+        relevancia_minima: relevanciaMinima,
+        aceptar_ids: parsearLista(values.aceptar),
+        descartar_ids: parsearLista(values.descartar),
+        excluir_fuera_ue: Boolean(values["solo-ue"]),
       });
 
       if (resultado.busqueda_ids.length === 0) {
@@ -507,9 +574,12 @@ async function ejecutar(argv: string[]): Promise<void> {
 
       const analisisBase = analizarMercado(resultado.anuncios, {
         producto: resultado.producto ?? undefined,
+        consultas: resultado.consultas,
+        aceptados: obtenerAceptados(),
         excluir,
         excluir_ruido: Boolean(values["sin-ruido"]),
         modalidad,
+        ocultar_no_relevantes: relevanciaMinima !== "baja",
       });
       const porClave = new Map(
         analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
@@ -517,8 +587,11 @@ async function ejecutar(argv: string[]): Promise<void> {
       const anunciosOrdenados = resultado.anuncios
         .map((a) => porClave.get(`${a.mercado}:${a.id}`))
         .filter((a): a is NonNullable<typeof a> => a !== undefined);
-      const analisis = { ...analisisBase, anuncios: anunciosOrdenados };
-      console.log(formatearFiltrado(resultado, analisis, formato));
+      const analisisOrdenado = { ...analisisBase, anuncios: anunciosOrdenados };
+      const revision = construirRevisionAgente(analisisOrdenado);
+      console.log(
+        formatearFiltrado(resultado, recortar(analisisOrdenado, maxResultados), formato, revision),
+      );
       return;
     }
 
@@ -530,6 +603,9 @@ async function ejecutar(argv: string[]): Promise<void> {
           nuevo: { type: "string" },
           modalidad: { type: "string" },
           "sin-ruido": { type: "boolean" },
+          excluir: { type: "string", multiple: true },
+          aceptar: { type: "string", multiple: true },
+          "max-resultados": { type: "string" },
           producto: { type: "string" },
           format: { type: "string" },
         },
@@ -537,6 +613,9 @@ async function ejecutar(argv: string[]): Promise<void> {
       });
 
       const formato = parsearFormato(values.format);
+      const aceptarIds = parsearLista(values.aceptar);
+      if (aceptarIds) aceptarAnuncios(aceptarIds);
+      let consultasLotes: string[] = [];
       const modalidadFlag = values.modalidad
         ? parsearModalidad(values.modalidad)
         : undefined;
@@ -573,23 +652,31 @@ async function ejecutar(argv: string[]): Promise<void> {
         anuncios = resLotes.anuncios;
         busquedaIdsUsados = resLotes.lotes.map((l) => l.id);
         lotesNoEncontrados = resLotes.no_encontrados;
-        productoContexto ??=
-          resLotes.lotes.map((l) => l.producto).filter(Boolean).join(" ") ||
-          undefined;
+        consultasLotes = values.producto ? [] : consultasDeLotes(resLotes.lotes);
+        productoContexto ??= resLotes.lotes[0]?.producto || undefined;
       }
 
-      const analisis = analizarMercado(anuncios, {
+      const analisisCompleto = analizarMercado(anuncios, {
         producto: productoContexto,
+        consultas: consultasLotes,
+        aceptados: obtenerAceptados(),
         presupuesto_eur: presupuesto,
         precio_nuevo_eur: precioNuevo,
         modalidad,
         excluir_ruido: Boolean(values["sin-ruido"]),
+        excluir: parsearLista(values.excluir),
       });
+      const revision = construirRevisionAgente(analisisCompleto);
+      const analisis = recortar(
+        analisisCompleto,
+        parsearNumero(values["max-resultados"], "max-resultados", true) ?? 40,
+      );
 
       console.log(
         formatearAnalisis(analisis, formato, {
           busqueda_ids: busquedaIdsUsados,
           lotes_no_encontrados: lotesNoEncontrados,
+          revision,
         }),
       );
       return;

@@ -1,22 +1,29 @@
 import {
   MERCADOS,
+  detectarRuido,
+  evaluarRelevancia,
   normalizarTexto,
   SearchQuerySchema,
   type FuenteDatos,
   type Listing,
   type Mercado,
   type SearchQuery,
+  type SearchQueryParsed,
+  type Profundidad,
 } from "../core/index.js";
 import {
   identificarAnuncio,
   MERCADOS_REGISTRY,
   obtenerMercado,
+  paginaRinde,
   prepararBusqueda,
   type AnuncioIdentificado,
   type DefinicionMercado,
   type FiltrosUrlSoportados,
   type FuentePreparada,
+  type ControlRendimiento,
   type PlanBusqueda,
+  type TareaBusqueda,
 } from "./registry.js";
 import {
   buscarDirectoCashConverters,
@@ -72,6 +79,9 @@ export {
   obtenerMercado,
   identificarAnuncio,
   prepararBusqueda,
+  paginaRinde,
+  type ControlRendimiento,
+  type TareaBusqueda,
   type DefinicionMercado,
   type FiltrosUrlSoportados,
   type AnuncioIdentificado,
@@ -153,6 +163,12 @@ export interface ResultadoFuenteBusqueda {
   consulta_web: string;
   error: string | null;
   latencia_ms: number | null;
+  /** Cargas reales de página (paginación y pasadas extra). */
+  peticiones: number | null;
+  /** Pasadas ejecutadas en este mercado (principal, baratos, franjas, traducciones). */
+  pasadas: string[];
+  /** Pasadas omitidas en `auto` porque la anterior ya no aportaba anuncios relevantes. */
+  pasadas_omitidas: string[];
 }
 
 export interface ResultadoBusquedaFuentes {
@@ -165,7 +181,132 @@ export interface ResultadoBusquedaFuentes {
   anuncios: Listing[];
   fuentes: ResultadoFuenteBusqueda[];
   mercados_sin_acceso_directo: Mercado[];
+  profundidad: Profundidad;
+  /** Consulta original + alternativas (sirven al filtro de relevancia). */
+  consultas: string[];
+  duracion_ms: number;
   aviso: string;
+}
+
+/**
+ * Profundidad de búsqueda. Ambas recorren las mismas páginas y pasadas como máximo;
+ * `auto` se detiene en cuanto una página o pasada deja de aportar anuncios relevantes
+ * nuevos (en serie dentro de cada mercado y con pausas, en paralelo entre mercados).
+ */
+export const CONFIG_PROFUNDIDAD: Record<
+  Profundidad,
+  { paginas: number; limite: number; adaptativo: boolean }
+> = {
+  auto: { paginas: 4, limite: 150, adaptativo: true },
+  maxima: { paginas: 4, limite: 200, adaptativo: false },
+};
+
+/** Umbral de rendimiento para seguir buscando en modo `auto`. */
+export const UMBRAL_RENDIMIENTO = { minimoRelevantes: 5, proporcionMinima: 0.3 };
+
+// eBay limita por IP con pocas peticiones: las consultas alternativas solo se lanzan
+// allí si el agente lo pide expresamente con `mercados_alternativas`.
+const MERCADOS_ALTERNATIVAS_DEFECTO: Mercado[] = ["vinted"];
+
+function redondearFranja(valor: number): number {
+  return valor >= 100 ? Math.round(valor / 10) * 10 : Math.round(valor);
+}
+
+/**
+ * Planifica las pasadas de un mercado:
+ * - principal, con paginación por URL si la plataforma la admite (en `auto` solo
+ *   pasa a la siguiente página si la anterior aportó anuncios relevantes),
+ * - pasada ordenada por precio ascendente (para no perderse los más baratos),
+ * - Wallapop (sin paginación por URL): pasadas por orden y franjas de precio,
+ * - consultas alternativas (traducciones del agente), por defecto solo en Vinted.
+ * Las pasadas extra son `condicional`: en `auto` se saltan si la anterior ya no rendía.
+ * Milanuncios: una sola petición (filtros de precio y orden en la URL).
+ * eBay: una sola página de 240 (limita por IP las búsquedas seguidas).
+ */
+export function construirTareas(
+  query: SearchQueryParsed,
+  mercado: Mercado,
+  limite: number,
+): TareaBusqueda[] {
+  const config = CONFIG_PROFUNDIDAD[query.profundidad];
+  const def = MERCADOS_REGISTRY[mercado];
+  const ordenBase = query.orden ?? "relevancia";
+  const mitad = Math.max(10, Math.ceil(limite / 2));
+
+  const tamano =
+    mercado === "ebay"
+      ? 240
+      : mercado === "cashconverters"
+        ? 60
+        : undefined;
+  const paginas = mercado === "ebay" ? 1 : config.paginas;
+
+  const tareas: TareaBusqueda[] = [
+    { query, paginas, limite, tamano, etiqueta: "principal" },
+  ];
+  if (mercado === "milanuncios") return tareas;
+
+  const conOrden = (orden: "baratos" | "recientes"): TareaBusqueda => ({
+    query: { ...query, orden },
+    paginas: 1,
+    limite: mitad,
+    tamano,
+    etiqueta: `orden:${orden}`,
+    condicional: true,
+  });
+
+  if (!def.paginacionUrl) {
+    // Wallapop: ~40 anuncios por carga; amplía con otros órdenes y franjas de precio.
+    if (ordenBase !== "baratos") tareas.push(conOrden("baratos"));
+    if (ordenBase !== "recientes") tareas.push(conOrden("recientes"));
+    if (query.precio_min_eur !== undefined && query.precio_max_eur !== undefined) {
+      const min = query.precio_min_eur;
+      const max = query.precio_max_eur;
+      const paso = (max - min) / 3;
+      if (paso >= 5) {
+        for (let i = 0; i < 3; i++) {
+          const desde = redondearFranja(min + paso * i);
+          const hasta = i === 2 ? max : redondearFranja(min + paso * (i + 1));
+          tareas.push({
+            query: { ...query, precio_min_eur: desde, precio_max_eur: hasta },
+            paginas: 1,
+            limite: mitad,
+            etiqueta: `franja:${desde}-${hasta}`,
+            condicional: true,
+          });
+        }
+      }
+    }
+  } else if (ordenBase !== "baratos" && mercado !== "ebay") {
+    tareas.push(conOrden("baratos"));
+  }
+
+  const mercadosAlt = query.mercados_alternativas ?? MERCADOS_ALTERNATIVAS_DEFECTO;
+  if (mercadosAlt.includes(mercado)) {
+    for (const alt of query.consultas_alternativas ?? []) {
+      if (alt.trim().toLowerCase() === query.producto.trim().toLowerCase()) continue;
+      // Otra consulta (otro idioma): su valor no depende de lo que rindió la original.
+      tareas.push({
+        query: { ...query, producto: alt },
+        paginas: mercado === "ebay" ? 1 : 2,
+        limite: mitad,
+        tamano,
+        etiqueta: `consulta:${alt}`,
+      });
+    }
+  }
+  return tareas;
+}
+
+function dentroDelRango(anuncio: Listing, query: SearchQueryParsed): boolean {
+  if (anuncio.precio_eur === null) return true;
+  if (query.precio_min_eur !== undefined && anuncio.precio_eur < query.precio_min_eur) {
+    return false;
+  }
+  if (query.precio_max_eur !== undefined && anuncio.precio_eur > query.precio_max_eur) {
+    return false;
+  }
+  return true;
 }
 
 function coincideExclusion(anuncio: Listing, exclusionesNorm: string[]): boolean {
@@ -257,9 +398,22 @@ export async function probarSaludFuentes(): Promise<EstadoSaludFuentes> {
 export async function buscarEnFuentes(
   entrada: SearchQuery,
 ): Promise<ResultadoBusquedaFuentes> {
+  const inicioBusqueda = Date.now();
   const query = SearchQuerySchema.parse(entrada);
   const plan = prepararBusqueda(query);
-  const limite = query.limite_por_mercado ?? 15;
+  const config = CONFIG_PROFUNDIDAD[query.profundidad];
+  const limite = query.limite_por_mercado ?? config.limite;
+  const consultasRelevancia = [query.producto, ...(query.consultas_alternativas ?? [])];
+  const control: ControlRendimiento = {
+    adaptativo: config.adaptativo,
+    esRelevante: (titulo) =>
+      evaluarRelevancia(titulo, consultasRelevancia).nivel !== "baja" &&
+      !detectarRuido(titulo, query.producto, query.excluir).es_ruido,
+    ...UMBRAL_RENDIMIENTO,
+  };
+  const tareasPorMercado = new Map<Mercado, TareaBusqueda[]>(
+    plan.fuentes.map((f) => [f.mercado, construirTareas(query, f.mercado, limite)]),
+  );
 
   const searxngUrl = obtenerUrlSearxng();
   const infoNavegador = query.usar_navegador
@@ -277,6 +431,8 @@ export async function buscarEnFuentes(
       anuncios: Listing[];
       error: string | null;
       latencia_ms: number | null;
+      peticiones?: number;
+      pasadas_ejecutadas?: string[];
     }
   >();
 
@@ -286,10 +442,11 @@ export async function buscarEnFuentes(
   // 1 y 2 en paralelo: HTTP directo (Milanuncios/Cash Converters) + Navegador local (Vinted/Wallapop/eBay)
   const tareaDirecta = Promise.all(
     fuentesDirectas.map(async (f) => {
+      const tareas = tareasPorMercado.get(f.mercado);
       const res =
         f.mercado === "cashconverters"
-          ? await buscarDirectoCashConverters(query)
-          : await buscarDirectoMilanuncios(query);
+          ? await buscarDirectoCashConverters(query, tareas, control)
+          : await buscarDirectoMilanuncios(query, tareas);
       return { fuente: f, res };
     }),
   );
@@ -317,6 +474,8 @@ export async function buscarEnFuentes(
               query,
               browser,
               modoReal,
+              tareasPorMercado.get(f.mercado),
+              control,
             ),
           })),
         );
@@ -357,9 +516,12 @@ export async function buscarEnFuentes(
         anuncios: res.anuncios,
         error: null,
         latencia_ms: res.latencia_ms,
+        peticiones: res.peticiones,
+        pasadas_ejecutadas: res.pasadas_ejecutadas,
       });
     } else {
       const esBloqueo =
+        res.bloqueado === true ||
         res.http_status === 403 ||
         res.http_status === 429 ||
         Boolean(res.error?.toLowerCase().includes("verificación manual"));
@@ -369,6 +531,7 @@ export async function buscarEnFuentes(
         anuncios: [],
         error: res.error,
         latencia_ms: res.latencia_ms,
+        peticiones: res.peticiones,
       });
       if (searxngUrl) fuentesParaSearxng.push(fuente);
     }
@@ -381,6 +544,8 @@ export async function buscarEnFuentes(
       anuncios: res.anuncios,
       error: res.error,
       latencia_ms: res.latencia_ms,
+      peticiones: "peticiones" in res ? res.peticiones : undefined,
+      pasadas_ejecutadas: "pasadas_ejecutadas" in res ? res.pasadas_ejecutadas : undefined,
     });
     if (res.estado !== "ok" && searxngUrl) {
       fuentesParaSearxng.push(fuente);
@@ -454,7 +619,7 @@ export async function buscarEnFuentes(
     };
 
     const filtrados = r.anuncios.filter(
-      (a) => !coincideExclusion(a, exclusionesNorm),
+      (a) => !coincideExclusion(a, exclusionesNorm) && dentroDelRango(a, query),
     );
 
     if (r.estado === "ok" && r.fuente_datos) {
@@ -481,6 +646,14 @@ export async function buscarEnFuentes(
       consulta_web: f.consulta_web,
       error: r.error,
       latencia_ms: r.latencia_ms,
+      peticiones: r.peticiones ?? null,
+      pasadas:
+        r.pasadas_ejecutadas ?? (tareasPorMercado.get(f.mercado) ?? []).map((t) => t.etiqueta),
+      pasadas_omitidas: r.pasadas_ejecutadas
+        ? (tareasPorMercado.get(f.mercado) ?? [])
+            .map((t) => t.etiqueta)
+            .filter((e) => !r.pasadas_ejecutadas?.includes(e))
+        : [],
     });
   }
 
@@ -499,6 +672,9 @@ export async function buscarEnFuentes(
     anuncios: Array.from(dedup.values()),
     fuentes: fuentesSalida,
     mercados_sin_acceso_directo: sinAccesoDirecto,
+    profundidad: query.profundidad,
+    consultas: [query.producto, ...(query.consultas_alternativas ?? [])],
+    duracion_ms: Date.now() - inicioBusqueda,
     aviso,
   };
 }

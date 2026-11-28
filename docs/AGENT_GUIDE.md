@@ -29,6 +29,20 @@ Antes de ejecutar `buscar_anuncios` o `preparar_busqueda`:
   - Si el propio `producto` pedido contiene una variante de esa familia (p. ej. `"funda kindle"`), toda la familia queda exenta automáticamente.
   - Los anuncios marcados como `posible_ruido` **no alteran** la mediana ni el P25 aunque `excluir_ruido` sea `false`.
 
+### Paso 2b. Profundidad automática, idiomas y filtro de relevancia en 2 capas
+
+- **Profundidad** (`profundidad`): no hace falta elegirla. `auto` (por defecto) recorre hasta 4 páginas en Vinted/Cash Converters, una página de 240 en eBay, una pasada ordenada por precio ascendente y, en Wallapop (sin paginación por URL), pasadas por orden y 3 franjas de precio; pero **solo pide la siguiente página o pasada si la anterior aportó anuncios relevantes nuevos** (≥ 5 y ≥ 30 % del total nuevo). Así un producto popular llega a cientos de anuncios y uno de nicho (o un mercado que devuelve rellenos) se corta en la primera página. `maxima` ejecuta todo aunque ya no rinda: úsala solo si el usuario quiere el inventario completo. `fuentes[].pasadas` y `pasadas_omitidas` dicen qué se hizo.
+- **Consultas en otros idiomas** (`consultas_alternativas`, máx. 4): las redactas tú (FR/IT/EN/PT/DE) cuando el nombre del producto es genérico o traducible (ropa, «chaqueta polar», «bicicleta de carretera»). Por defecto solo se lanzan en **Vinted** (vendedores de toda Europa); eBay solo si lo pides con `mercados_alternativas`, porque limita por IP con pocas peticiones. No hacen falta con códigos de modelo universales (TR-8S, 75192, SKX007). Ejemplo real: «chaqueta polar Patagonia» pasó de 5 a 85 anuncios relevantes en Vinted.
+- **Capa 1 — filtro básico automático**: cada anuncio sale con `relevancia` (`alta`, `dudosa`, `baja`) y `motivos_relevancia`. `baja` = otro modelo (TR-8 al buscar TR-8S, V15 al buscar V11), variante pegada al modelo (iPhone 13 **Mini/Pro**, RTX 3080 **Ti**), capacidad o talla distinta, talla infantil, o un título sin relación (los rellenos de Wallapop cuando hay pocos resultados). Los `baja` **no cuentan en la mediana**, se ocultan (salvo `relevancia_minima: "baja"`) y nunca se etiquetan como chollo (`no_relevante`).
+- **Capa 2 — tú (el LLM)**: lee `revision_agente`:
+  - `dudosos`: decide leyendo el título y llama a `filtrar_resultados` con `aceptar_ids` (sí es el producto) o `descartar_ids` (no lo es). Las decisiones se guardan en la sesión (24 h).
+  - `muestra_no_relevantes`: comprueba que el filtro no se pasó de estricto (títulos traducidos, abreviados) y recupera con `aceptar_ids`.
+  - `precios_a_verificar`: precios llamativos con un motivo de duda (muy por debajo de la mediana, generación no declarada en una muestra mixta, origen fuera de la UE/Canarias, posible accesorio). Inspecciónalos antes de recomendarlos.
+  - Revisa también los `alta`: el filtro no ve estado, packs, ediciones ni generaciones sin número.
+- **Generaciones**: si los títulos declaran generación («6ª generación», «10th gen», «Gen 11»), `estadisticas.generaciones` da la mediana de cada una y cada anuncio se compara con la suya. Concreta la generación con el usuario.
+- **Origen** (`origen` + `alerta_origen`): `es`, `es_canarias` (Canarias/Ceuta/Melilla: fuera del territorio IVA, posible DUA), `ue` (otro país UE; en Vinted se deduce por el idioma del título: sin aduana pero envío más caro) y `fuera_ue` (Reino Unido, EE. UU., Japón, China…: IVA de importación del 21 % + gestión aduanera). `filtrar_resultados(excluir_fuera_ue: true)` los oculta.
+- **Respuesta acotada**: `max_resultados` (por defecto 40) limita los anuncios devueltos; el lote completo queda en sesión para `filtrar_resultados`.
+
 ### Paso 3. Complementa cualquier mercado bloqueado con `consulta_web` + `registrar_anuncios`
 
 En escritorio con Chrome/Edge y `modo_navegador: "auto"`, los **5 mercados responden en vivo**. Si en algún entorno (servidor sin GUI, `--modo-navegador headless`, `--sin-navegador` o bloqueo puntual) `buscar_anuncios` reporta mercados con `estado: "bloqueado"` o `"requiere_busqueda_web"`:
@@ -58,7 +72,7 @@ Mercadillo **nunca inventa medias de envío**. Sigue siempre este orden:
    - Extrae descripción completa, señales automáticas (`senales_descripcion`: desgaste, falta de cargador/caja, factura, garantía, salud de batería, precintado, negociable y **bloqueos de cuenta/registro** como `no permite registro`, `icloud` o `lista negra`), `reservado`, `vendedor_valoracion` / `vendedor_opiniones`, `garantia` y el **envío real** si la ficha lo expone.
    - Si necesitas comprobar visualmente estado estético, versión exacta, color o accesorios en las fotos, pasa `incluir_imagenes: true` (y opcionalmente `max_imagenes: 1..4`, por defecto `3`). En MCP, las fotos se adjuntan como bloques `ImageContent` reales (≤ 180 KB/imagen y ≤ 600 KB totales) sin contaminar `structuredContent` con base64. Funciona en vivo en **Wallapop**, **Vinted**, **Cash Converters** y **Milanuncios**.
    - **Nota sobre eBay España**: las tarjetas de búsqueda ya devuelven `envio_eur` confirmado (p. ej. `0 €` gratis, `10 €`, `15,99 €`), `estado` e imagen `s-l500.webp`. En cambio, abrir una ficha fría `/itm/` con `inspeccionar_anuncio` en un perfil nuevo puede disparar la comprobación temporal del navegador de eBay (*«Comprobación del navegador antes de acceder a eBay.»*); Mercadillo la marca con honestidad como `estado: "bloqueado"`, así que aprovecha el envío ya confirmado en la búsqueda y facilita el enlace directo al usuario.
-   - **Nota sobre Milanuncios**: evita lanzar muchas llamadas consecutivas muy rápidas contra Milanuncios; si devuelve una verificación temporal (`estado: "bloqueado"`), informa al usuario con honestidad y entrega el enlace directo.
+   - **Nota sobre Milanuncios**: su verificación es un **CAPTCHA** («Pardon Our Interruption»); Mercadillo nunca intenta resolverlo. Evita lanzar muchas búsquedas o inspecciones seguidas contra Milanuncios; si sale `bloqueado`, no insistas: usa la `consulta_web` del plan y entrega el enlace directo.
    - **Nota sobre Vinted**: Vinted opera en toda Europa; revisa en el título/descripción el idioma y posibles enchufes o variantes no españolas (p. ej. enchufe británico en electrodomésticos).
 
 ### Paso 6. Comparación final, alertas de riesgo y verificación (`comparar_anuncios`)
@@ -103,9 +117,12 @@ Todas devuelven Markdown compacto en `content[0].text` y el objeto estructurado 
 
 ### Etiquetas de precio en `analizar_mercado`
 
+La mediana se calcula solo con anuncios relevantes (`alta`; `alta+dudosa` si hay menos de 4) y, cuando hay varias generaciones declaradas, con la de la generación del anuncio.
+
 | Etiqueta | Regla exacta (`ratio = precio_eur / mediana_eur`) |
 | --- | --- |
 | `sin_precio` | `precio_eur === null` |
+| `no_relevante` | relevancia `baja` (otro modelo/variante/capacidad/talla); solo visible con `relevancia_minima: "baja"` |
 | `sospechoso` | `muestra_valida >= 4` y `ratio < 0.45` (posible estafa, avería o accesorio) |
 | `chollo` | `ratio <= 0.80` (y no `sospechoso`) |
 | `buen_precio` | `0.80 < ratio <= 0.95` |
@@ -114,7 +131,7 @@ Todas devuelven Markdown compacto en `content[0].text` y el objeto estructurado 
 
 ### Prompts nativos MCP (3 prompts)
 
-- `cazar_chollo`: `{ producto, presupuesto_eur?, localidad?, modalidad? }`
+- `buscar_y_comparar`: `{ producto, presupuesto_eur?, localidad?, modalidad? }`
 - `evaluar_anuncio`: `{ url, producto, precio_eur?, precio_nuevo_eur? }`
 - `buscar_por_imagen`: `{ contexto?, presupuesto_eur?, localidad?, modalidad? }`
 
@@ -146,5 +163,9 @@ La CLI emite **JSON por defecto** en todos los comandos (`--format markdown` opc
 
 - **No inventar gastos de envío**: si un anuncio no confirma el envío en la ficha, deja `envio_eur: null` (solo usa `0` cuando es gratis confirmado o `recogida`).
 - **No saltarse `inspeccionar_anuncio` en los finalistas**: una ficha de detalle suele revelar arañazos, falta de cargador, estado `reservado`, reputación baja o enchufes no españoles.
+- **No reducir la respuesta a «el chollo»**: el objetivo es comparar alternativas (coste total, estado, garantía, vendedor, origen, plazo); usa `alternativas` y `resumen_por_mercado` de `analizar_mercado` y explica para quién conviene cada opción.
+- **No llamar «chollo» a algo sin revisar la muestra**: lee `revision_agente`, resuelve los dudosos y comprueba que los `alta` sean del mismo modelo, generación y talla que pidió el usuario.
+- **No olvidar el origen**: un anuncio de Japón o Reino Unido «barato» puede salir caro con IVA de importación y aduana; uno de Francia o Italia en Vinted paga un envío internacional más caro.
+- **No reintentar mercados bloqueados**: Milanuncios (CAPTCHA) y eBay (límite por IP, con enfriamiento automático) bloquean más tiempo si se insiste.
 - **No repetir `buscar_anuncios` para filtrar**: usa `filtrar_resultados` sobre los `busqueda_ids` guardados (0 ms, sesión 24 h).
 - **No enviar URLs de búsqueda como anuncios**: `identificarAnuncio` rechaza páginas de listado (`/anuncios/...`, `/search?...`). Usa siempre URLs HTTPS de fichas concretas.

@@ -44,9 +44,31 @@ export const ETIQUETAS_PRECIO = [
   "caro",
   "sospechoso",
   "sin_precio",
+  "no_relevante",
 ] as const;
 export type EtiquetaPrecio = (typeof ETIQUETAS_PRECIO)[number];
 export const EtiquetaPrecioSchema = z.enum(ETIQUETAS_PRECIO);
+
+export const NIVELES_RELEVANCIA = ["alta", "dudosa", "baja"] as const;
+
+/**
+ * - `auto` (por defecto): pagina y hace pasadas extra mientras sigan apareciendo
+ *   anuncios relevantes nuevos; se detiene sola cuando el rendimiento cae.
+ * - `maxima`: recorre siempre todas las páginas y pasadas (más lento, para
+ *   productos muy populares o cuando el usuario pide «todo»).
+ * Acepta los valores antiguos (`rapida`/`normal` → `auto`, `profunda` → `maxima`).
+ */
+export const PROFUNDIDADES = ["auto", "maxima"] as const;
+export type Profundidad = (typeof PROFUNDIDADES)[number];
+export const ProfundidadSchema = z.preprocess(
+  (v) =>
+    v === "rapida" || v === "normal"
+      ? "auto"
+      : v === "profunda" || v === "máxima"
+        ? "maxima"
+        : v,
+  z.enum(PROFUNDIDADES),
+);
 
 export const ESTADOS_PRESUPUESTO = [
   "dentro",
@@ -153,9 +175,31 @@ export const SearchQuerySchema = z
     limite_por_mercado: z
       .int()
       .min(1)
-      .max(30)
+      .max(300)
       .optional()
-      .describe("Máximo de resultados por plataforma"),
+      .describe(
+        "Máximo de resultados por plataforma (por defecto 150 en auto y 200 en maxima; auto suele parar antes)",
+      ),
+    profundidad: ProfundidadSchema.optional()
+      .default("auto")
+      .describe(
+        "auto (por defecto): sigue paginando y haciendo pasadas mientras aparezcan anuncios relevantes nuevos y para cuando no (~10-30 s). maxima: agota todas las páginas y pasadas (~30-60 s)",
+      ),
+    consultas_alternativas: z
+      .array(z.string().trim().min(1).max(200))
+      .max(4)
+      .optional()
+      .describe(
+        "Consultas equivalentes que redacta el agente (traducciones o sinónimos: 'veste polaire Patagonia Retro-X', 'Patagonia Retro-X fleece'). Se lanzan en mercados_alternativas y cuentan para el filtro de relevancia",
+      ),
+    mercados_alternativas: z
+      .array(MercadoSchema)
+      .min(1)
+      .max(MERCADOS.length)
+      .optional()
+      .describe(
+        "Mercados donde lanzar las consultas alternativas (por defecto solo vinted, que tiene vendedores de toda Europa; añade ebay si lo necesitas, pero eBay limita por IP con pocas peticiones)",
+      ),
     usar_navegador: z
       .boolean()
       .default(true)
@@ -302,6 +346,27 @@ export const FilterInputSchema = z
       .max(200)
       .optional()
       .describe("Contexto del producto para la detección de ruido"),
+    aceptar_ids: z
+      .array(z.string().trim().min(1).max(2048))
+      .max(100)
+      .optional()
+      .describe(
+        "URLs, IDs o mercado:id que TÚ (el agente) confirmas como el producto buscado tras leer el título: pasan a relevancia alta en la sesión",
+      ),
+    relevancia_minima: z
+      .enum(NIVELES_RELEVANCIA)
+      .optional()
+      .default("dudosa")
+      .describe(
+        "Relevancia mínima a mostrar: alta (solo coincidencias claras), dudosa (por defecto, incluye las que debes revisar) o baja (todo, incluidos otros modelos)",
+      ),
+    excluir_fuera_ue: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Oculta envíos desde fuera de la UE o desde Canarias/Ceuta/Melilla (IVA de importación/DUA)",
+      ),
   })
   .refine(
     (f) =>

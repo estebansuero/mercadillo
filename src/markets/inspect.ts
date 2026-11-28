@@ -9,7 +9,7 @@ import {
 import { identificarAnuncio, MERCADOS_REGISTRY } from "./registry.js";
 import {
   esPaginaVerificacion,
-  fetchHtmlPublico,
+  fetchHtmlConRitmo,
   parsearDetalleCashConverters,
   parsearDetalleMilanuncios,
 } from "./parsers.js";
@@ -76,29 +76,127 @@ function normalizarMimeImagen(contentType: string | null): MimeImagenPermitido |
  * Extrae señales útiles para la decisión de compra a partir de la descripción
  * completa del anuncio (desgaste, accesorios ausentes, garantía, factura, etc.).
  */
-export function extraerSenalesDescripcion(descripcion: string | null): string[] {
-  if (!descripcion) return [];
-  const d = descripcion.toLowerCase();
+export function extraerSenalesDescripcion(
+  descripcion: string | null,
+  estadoDeclarado?: string | null,
+): string[] {
   const senales: string[] = [];
 
-  const reglas: Array<[RegExp, string]> = [
-    [/sin\s+cargador|no\s+incluye\s+cargador|sin\s+cable/, "Sin cargador/cable incluido"],
-    [/sin\s+caja|no\s+tiene\s+caja/, "Sin caja original"],
-    [/con\s+caja|caja\s+original/, "Incluye caja original"],
-    [/(?<!sin\s+)(?<!no\s+incluye\s+)(?<!no\s+tiene\s+)(?:\bfactura\b|ticket\s+de\s+compra)/, "Menciona factura/ticket"],
-    [/garant[ií]a/, "Menciona garantía"],
-    [/arañaz|ray[oó]n|marca[s]?\s+de\s+uso|desgaste|pequeña\s+señal|mancha/, "Menciona señales de uso o desgaste"],
-    [/roto|rota|grieta|fisura|no\s+funciona|fallo|averia|para\s+piezas/, "Alerta: menciona daño o fallo"],
-    [/no\s+permite\s+registro|bloqueo\s+de\s+icloud|bloqueado\s+por\s+icloud|cuenta\s+bloqueada|lista\s+negra/, "Alerta: menciona bloqueo o restricción de cuenta/registro"],
-    [/bater[ií]a\s+(?:al\s+)?\d{2,3}%|salud\s+de\s+bater[ií]a/, "Menciona salud de batería"],
-    [/precintad|sin\s+abrir|a\s+estrenar/, "Indica precintado o sin estrenar"],
-    [/negociable|algo\s+negociable|escucho\s+ofertas/, "Precio potencialmente negociable"],
+  // Estado declarado por la plataforma (Wallapop «Lo ha dado todo», Vinted «Satisfactorio»…).
+  if (estadoDeclarado) {
+    const e = normalizarSenal(estadoDeclarado);
+    if (/lo ha dado todo|para piezas|aceptable|satisfactorio|satisfaisant|discreto|usato con difetti|fair|poor/.test(e)) {
+      senales.push(`Alerta: estado declarado bajo («${estadoDeclarado}»)`);
+    }
+  }
+
+  if (!descripcion) return senales;
+  const d = normalizarSenal(descripcion);
+
+  const reglas: Array<{ patron: RegExp; etiqueta: string; negable: boolean }> = [
+    {
+      // «sin cables» (plural) suele significar «inalámbrico», no que falte el cable.
+      patron: /\b(?:sin\s+(?:el\s+)?cargador|sin\s+(?:el\s+)?cable(?!s)\b|no\s+(?:incluye|trae|viene\s+con)\s+(?:el\s+|ningun\s+)?(?:cargador|cable)|without\s+charger|sans\s+chargeur|senza\s+caricabatterie)/,
+      etiqueta: "Sin cargador/cable incluido",
+      negable: false,
+    },
+    {
+      patron: /\b(?:sin\s+(?:la\s+)?caja|no\s+tiene\s+(?:la\s+)?caja|without\s+box|sans\s+boite|senza\s+scatola)\b/,
+      etiqueta: "Sin caja original",
+      negable: false,
+    },
+    {
+      patron: /\b(?:con\s+(?:su\s+)?caja|caja\s+original|original\s+box|boite\s+d\s?origine|scatola\s+originale)\b/,
+      etiqueta: "Incluye caja original",
+      negable: true,
+    },
+    {
+      patron: /\b(?:factura|ticket\s+de\s+compra|receipt|facture|fattura|scontrino)\b/,
+      etiqueta: "Menciona factura/ticket",
+      negable: true,
+    },
+    {
+      patron: /\b(?:garantia|warranty|garantie|garanzia)\b/,
+      etiqueta: "Menciona garantía",
+      negable: true,
+    },
+    {
+      patron: /\b(?:aranaz\w*|pequena\s+senal\w*|senales\s+de\s+uso|rayon\w*|rayad[oa]s?|marcas?\s+de\s+uso|desgast\w*|golpe\w*|abolladur\w*|manchas?|scratch\w*|dents?|rayure\w*|graffi\w*|segni\s+di\s+usura|traces?\s+d\s?usure)\b/,
+      etiqueta: "Menciona señales de uso o desgaste",
+      negable: true,
+    },
+    {
+      patron: /\b(?:rot[oa]s?|grieta\w*|fisura\w*|no\s+funciona\w*|fall[oa]s?|averi\w*|para\s+piezas|recambios?|repuestos?|deteriorad[oa]s?|no\s+dura|no\s+carga|no\s+enciende|defectuos[oa]s?|para\s+reparar|broken|not\s+working|for\s+parts|faulty|cracked|spares|casse[es]?|en\s+panne|ne\s+fonctionne\s+pas|dysfonctionnement|pour\s+pieces|hors\s+service|rott[oa]|non\s+funziona|guasto|per\s+ricambi|difettos[oa]|nao\s+funciona|avariad[oa]|defekt|kaputt)\b/,
+      etiqueta: "Alerta: menciona daño o fallo",
+      negable: true,
+    },
+    {
+      patron: /\b(?:no\s+permite\s+registro|bloqueo\s+de\s+icloud|bloqueado\s+por\s+icloud|icloud\s+bloqueado|cuenta\s+bloqueada|lista\s+negra|imei\s+bloqueado|blacklist\w*|icloud\s+lock\w*|activation\s+lock)\b/,
+      etiqueta: "Alerta: menciona bloqueo o restricción de cuenta/registro",
+      negable: true,
+    },
+    {
+      patron: /\b(?:bateria|battery|batterie|batteria)\s+(?:al\s+|a\s+|at\s+|de\s+)?\d{2,3}\s?%|salud\s+de\s+(?:la\s+)?bateria|battery\s+health|etat\s+de\s+la\s+batterie/,
+      etiqueta: "Menciona salud de batería",
+      negable: false,
+    },
+    {
+      patron: /\b(?:precintad\w*|sin\s+abrir|a\s+estrenar|sealed|neuf\s+sous\s+blister|sigillat\w*)\b/,
+      etiqueta: "Indica precintado o sin estrenar",
+      negable: true,
+    },
+    {
+      patron: /\b(?:negociable|escucho\s+ofertas|acepto\s+ofertas|o\.?b\.?o|negociabile|prix\s+a\s+debattre)\b/,
+      etiqueta: "Precio potencialmente negociable",
+      negable: true,
+    },
+    {
+      patron: /\b(?:sin\s+probar|no\s+probad[oa]|untested|non\s+teste|non\s+testat[oa])\b/,
+      etiqueta: "Alerta: sin probar",
+      negable: false,
+    },
   ];
 
-  for (const [patron, etiqueta] of reglas) {
-    if (patron.test(d)) senales.push(etiqueta);
+  for (const { patron, etiqueta, negable } of reglas) {
+    if (coincideSinNegar(d, patron, negable)) senales.push(etiqueta);
   }
+
+  // Salud de batería baja (< 80 %): en móviles suele implicar cambio pronto.
+  const bat = d.match(/\b(?:bateria|battery|batterie|batteria)\s+(?:al\s+|a\s+|at\s+|de\s+)?(\d{2,3})\s?%/);
+  if (bat?.[1] && Number(bat[1]) < 80) {
+    senales.push(`Alerta: salud de batería baja (${bat[1]} %)`);
+  }
+
   return senales;
+}
+
+function normalizarSenal(texto: string): string {
+  return texto
+    .normalize("NFD")
+    .replace(/\p{Mark}+/gu, "")
+    .toLowerCase()
+    .replace(/[’'`]/g, " ");
+}
+
+const NEGADORES =
+  /(?:^|[\s(])(?:no|sin|ningun[oa]?|ni|nada\s+de|cero|nunca|jamas|without|no\s+tiene|not|never|sans|aucun[e]?|pas\s+de|senza|nessun[oa]?|keine?|nenhum[a]?)(?:\s+\S+){0,3}\s*$/;
+
+/**
+ * Devuelve true si hay alguna coincidencia que no esté negada en la misma
+ * cláusula («No tiene ningún arañazo», «sin fallos», «nunca ha estado roto»).
+ */
+function coincideSinNegar(texto: string, patron: RegExp, negable: boolean): boolean {
+  const global = new RegExp(patron.source, patron.flags.includes("g") ? patron.flags : `${patron.flags}g`);
+  for (const m of texto.matchAll(global)) {
+    if (!negable) return true;
+    const inicio = m.index ?? 0;
+    // La coincidencia ya empieza por negación («no funciona», «no dura»): es la señal en sí.
+    if (/^(?:no|sin|non|ne|not|nao)\b/.test(m[0])) return true;
+    const previo = texto.slice(Math.max(0, inicio - 40), inicio);
+    const clausula = previo.split(/[.;:!?\n,]|\b(?:pero|aunque|but|mais|ma)\b/).pop() ?? "";
+    if (!NEGADORES.test(clausula)) return true;
+  }
+  return false;
 }
 
 /**
@@ -254,9 +352,9 @@ export async function inspeccionarAnuncio(
   let modoNavegadorUsado: ModoNavegadorEfectivo | null = null;
 
   if (def.soportaDirecto) {
-    const res = await fetchHtmlPublico(identificado.url, def.dominios);
+    const res = await fetchHtmlConRitmo(identificado.url, def.dominios);
     if (!res.ok) {
-      estado = res.status === 403 || res.status === 429 ? "bloqueado" : "error";
+      estado = res.bloqueado ? "bloqueado" : "error";
       error = res.error;
     } else {
       anuncio =
@@ -316,7 +414,10 @@ export async function inspeccionarAnuncio(
       ? estimarCostePlataforma(anuncio.mercado, anuncio.precio_eur, "envio")
       : null;
 
-  const senales_descripcion = extraerSenalesDescripcion(anuncio.descripcion);
+  const senales_descripcion = extraerSenalesDescripcion(
+    anuncio.descripcion,
+    anuncio.estado,
+  );
 
   let imagenes_adjuntas: ImagenAdjunta[] = [];
   let imagenes_omitidas: ImagenOmitida[] = [];

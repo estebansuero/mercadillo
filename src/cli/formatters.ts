@@ -1,6 +1,7 @@
 import type {
   AnalisisMercado,
   AnuncioAnalizado,
+  RevisionAgente,
   AnuncioComparado,
   EstimacionCostePlataforma,
   EtiquetaPrecio,
@@ -28,6 +29,7 @@ const ETIQUETAS_LEGIBLES: Record<EtiquetaPrecio, string> = {
   caro: "caro",
   sospechoso: "SOSPECHOSO",
   sin_precio: "sin precio",
+  no_relevante: "no relevante",
 };
 
 export function formatearEuros(valor: number | null | undefined): string {
@@ -116,7 +118,74 @@ function resumenEstadisticasLinea(analisis: AnalisisMercado): string {
       `Ruido: ${e.posible_ruido}${e.ruido_filtrado > 0 ? ` (${e.ruido_filtrado} ocultos)` : ""}`,
     );
   }
-  return partes.join(" · ");
+  partes.push(
+    `Relevancia: ${e.relevancia.alta} alta / ${e.relevancia.dudosa} dudosa / ${e.relevancia.baja} baja (mediana sobre ${e.base_mediana})`,
+  );
+  const lineas = [partes.join(" · ")];
+  if (e.generaciones.length > 0) {
+    lineas.push(
+      `Por generación: ${e.generaciones
+        .map((g) => `${g.generacion}ª → mediana ${formatearEuros(g.mediana_eur)} (n=${g.muestra})`)
+        .join(" · ")}`,
+    );
+  }
+  for (const aviso of e.avisos) lineas.push(`> ${aviso}`);
+  return lineas.join("\n");
+}
+
+export function formatearComparativa(analisis: AnalisisMercado): string[] {
+  const lineas: string[] = [];
+  if (analisis.resumen_por_mercado.length > 0) {
+    lineas.push(
+      "",
+      "**Por plataforma (anuncios relevantes):** " +
+        analisis.resumen_por_mercado
+          .map(
+            (m) =>
+              `${m.mercado} ${m.anuncios} · desde ${formatearEuros(m.min_eur)} · mediana ${formatearEuros(m.mediana_eur)}${m.fuera_de_espana > 0 ? ` · ${m.fuera_de_espana} fuera de España` : ""}`,
+          )
+          .join(" | "),
+    );
+  }
+  if (analisis.alternativas.length > 0) {
+    lineas.push("", "**Alternativas para comparar:**");
+    for (const alt of analisis.alternativas) {
+      lineas.push(
+        `- ${alt.descripcion}: [${truncar(alt.titulo, 60)}](${alt.url}) · ${alt.mercado} · ${formatearEuros(alt.precio_eur)}${alt.coste_referencia_eur !== null && alt.coste_referencia_eur !== alt.precio_eur ? ` (~${formatearEuros(alt.coste_referencia_eur)} con comisión)` : ""}${alt.notas.length ? ` — ${alt.notas.join(" · ")}` : ""}`,
+      );
+    }
+  }
+  return lineas;
+}
+
+export function formatearRevision(revision: RevisionAgente | undefined): string[] {
+  if (!revision) return [];
+  const lineas: string[] = ["", "**Revisión del agente (capa 2 del filtro):** " + revision.instrucciones];
+  if (revision.dudosos.length > 0) {
+    lineas.push("", "_Dudosos (decide: `aceptar_ids` / `descartar_ids`):_");
+    for (const d of revision.dudosos.slice(0, 20)) {
+      lineas.push(
+        `- \`${d.clave}\` ${formatearEuros(d.precio_eur)} — ${truncar(d.titulo, 80)} _(${d.motivos.join("; ")})_`,
+      );
+    }
+  }
+  if (revision.precios_a_verificar.length > 0) {
+    lineas.push("", "_Precios llamativos a verificar antes de recomendarlos:_");
+    for (const d of revision.precios_a_verificar.slice(0, 8)) {
+      lineas.push(
+        `- \`${d.clave}\` ${formatearEuros(d.precio_eur)} — ${truncar(d.titulo, 70)} _(${d.motivos.join("; ")})_`,
+      );
+    }
+  }
+  if (revision.muestra_no_relevantes.length > 0) {
+    lineas.push("", "_Muestra de descartados por el filtro (recupera con `aceptar_ids` si alguno sí es):_");
+    for (const d of revision.muestra_no_relevantes.slice(0, 6)) {
+      lineas.push(
+        `- \`${d.clave}\` ${formatearEuros(d.precio_eur)} — ${truncar(d.titulo, 70)} _(${d.motivos.slice(0, 2).join("; ")})_`,
+      );
+    }
+  }
+  return lineas;
 }
 
 function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
@@ -130,6 +199,10 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       : "no";
     const flags: string[] = [];
     if (a.reservado === true) flags.push("[RESERVADO]");
+    if (a.origen === "fuera_ue") flags.push("⚠ fuera UE (IVA/aduana)");
+    if (a.origen === "es_canarias") flags.push("⚠ Canarias/Ceuta/Melilla (DUA)");
+    if (a.origen === "ue") flags.push("UE (envío internacional)");
+    if (a.generacion) flags.push(`${a.generacion}ª gen`);
     if (a.estado) flags.push(truncar(a.estado, 22));
     if (a.ubicacion) flags.push(truncar(a.ubicacion, 22));
     const resumenDesc = a.descripcion ? truncar(a.descripcion, 60) : null;
@@ -147,6 +220,9 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       formatearArtMasComision(a),
       formatearEnvioHonesto(a.envio_confirmado_eur, a.envio_pendiente_confirmar),
       etiqueta,
+      a.relevancia === "alta"
+        ? "alta"
+        : `${a.relevancia}${a.motivos_relevancia.length ? ` (${truncar(a.motivos_relevancia[0], 40)})` : ""}`,
       ruido,
       tituloYDetalle,
       `[ver](${a.url})`,
@@ -197,6 +273,10 @@ export interface DatosBusquedaFormateable {
   fuentes: ResultadoFuenteBusqueda[];
   mercados_sin_acceso_directo: Mercado[];
   analisis: AnalisisMercado;
+  revision?: RevisionAgente;
+  profundidad?: string;
+  duracion_ms?: number;
+  total_lote?: number;
   plan?: PlanBusqueda;
   aviso: string;
 }
@@ -214,8 +294,14 @@ export function formatearBusqueda(
         navegador_usado: datos.navegador_usado,
         modo_navegador_usado: datos.modo_navegador_usado,
         mercados_sin_acceso_directo: datos.mercados_sin_acceso_directo,
+        ...(datos.profundidad ? { profundidad: datos.profundidad } : {}),
+        ...(datos.duracion_ms !== undefined ? { duracion_ms: datos.duracion_ms } : {}),
         fuentes: datos.fuentes,
         estadisticas: datos.analisis.estadisticas,
+        ...(datos.revision ? { revision_agente: datos.revision } : {}),
+        ...(datos.total_lote !== undefined
+          ? { anuncios_en_lote: datos.total_lote, anuncios_devueltos: datos.analisis.anuncios.length }
+          : {}),
         anuncios: datos.analisis.anuncios,
         ...(datos.plan ? { plan: datos.plan } : {}),
         aviso: datos.aviso,
@@ -231,6 +317,7 @@ export function formatearBusqueda(
     `Art.+Com. (${datos.analisis.modalidad})`,
     "Envío",
     "Etiqueta",
+    "Relev.",
     "Ruido",
     "Título y resumen",
     "URL",
@@ -241,7 +328,8 @@ export function formatearBusqueda(
   const resumenFuentes = datos.fuentes
     .map((f) => {
       if (f.estado === "ok") {
-        return `${f.mercado}: ${f.anuncios_count} (${f.fuente_datos ?? "ok"})`;
+        const pet = f.peticiones !== null && f.peticiones !== undefined ? `, ${f.peticiones} pág.` : "";
+        return `${f.mercado}: ${f.anuncios_count} (${f.fuente_datos ?? "ok"}${pet})`;
       }
       if (f.estado === "bloqueado") {
         return `${f.mercado}: bloqueado`;
@@ -259,10 +347,15 @@ export function formatearBusqueda(
 
   const lineas: string[] = [
     `### Búsqueda \`${datos.busqueda_id}\`: ${datos.producto}`,
-    `Fuentes: ${resumenFuentes}${navInfo}`,
+    `Fuentes: ${resumenFuentes}${navInfo}${datos.profundidad ? ` · Profundidad: ${datos.profundidad}` : ""}${datos.duracion_ms !== undefined ? ` · ${(datos.duracion_ms / 1000).toFixed(1)} s` : ""}`,
     resumenEstadisticasLinea(datos.analisis),
+    ...formatearComparativa(datos.analisis),
+    ...(datos.total_lote !== undefined && datos.total_lote > datos.analisis.anuncios.length
+      ? [`_Mostrando ${datos.analisis.anuncios.length} de ${datos.total_lote} anuncios del lote (el resto sigue en sesión para filtrar)._`]
+      : []),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...formatearRevision(datos.revision),
   ];
 
   const pendientes = datos.fuentes.filter((f) => f.estado !== "ok");
@@ -388,7 +481,11 @@ export function formatearInspeccion(
 export function formatearAnalisis(
   analisis: AnalisisMercado,
   formato: FormatoSalida = "json",
-  meta?: { busqueda_ids?: string[]; lotes_no_encontrados?: string[] },
+  meta?: {
+    busqueda_ids?: string[];
+    lotes_no_encontrados?: string[];
+    revision?: RevisionAgente;
+  },
 ): string {
   if (formato === "json") {
     return JSON.stringify(
@@ -398,6 +495,7 @@ export function formatearAnalisis(
           ? { lotes_no_encontrados: meta.lotes_no_encontrados }
           : {}),
         ...analisis,
+        ...(meta?.revision ? { revision_agente: meta.revision } : {}),
       },
       null,
       2,
@@ -410,6 +508,7 @@ export function formatearAnalisis(
     `Art.+Com. (${analisis.modalidad})`,
     "Envío",
     "Etiqueta",
+    "Relev.",
     "Ruido",
     "Título y resumen",
     "URL",
@@ -439,8 +538,10 @@ export function formatearAnalisis(
   return [
     `### ${titulo}`,
     ...detalles,
+    ...formatearComparativa(analisis),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...formatearRevision(meta?.revision),
   ].join("\n");
 }
 
@@ -448,6 +549,7 @@ export function formatearFiltrado(
   filtrado: ResultadoFiltrado,
   analisis: AnalisisMercado,
   formato: FormatoSalida = "json",
+  revision?: RevisionAgente,
 ): string {
   if (formato === "json") {
     return JSON.stringify(
@@ -458,7 +560,9 @@ export function formatearFiltrado(
         total_antes: filtrado.total_antes,
         total_despues: filtrado.total_despues,
         descartados_ocultos: filtrado.descartados_ocultos,
+        ocultos_por_relevancia: filtrado.ocultos_por_relevancia,
         estadisticas: analisis.estadisticas,
+        ...(revision ? { revision_agente: revision } : {}),
         anuncios: analisis.anuncios,
       },
       null,
@@ -472,6 +576,7 @@ export function formatearFiltrado(
     `Art.+Com. (${analisis.modalidad})`,
     "Envío",
     "Etiqueta",
+    "Relev.",
     "Ruido",
     "Título y resumen",
     "URL",
@@ -485,14 +590,19 @@ export function formatearFiltrado(
     ...(filtrado.descartados_ocultos > 0
       ? [`Descartados ocultos: ${filtrado.descartados_ocultos}`]
       : []),
+    ...(filtrado.ocultos_por_relevancia > 0
+      ? [`Ocultos por relevancia < ${filtrado.relevancia_minima}: ${filtrado.ocultos_por_relevancia}`]
+      : []),
   ].join(" · ");
 
   const lineas = [
     `### Resultados filtrados${filtrado.producto ? `: ${filtrado.producto}` : ""}`,
     resumen,
     resumenEstadisticasLinea(analisis),
+    ...formatearComparativa(analisis),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...formatearRevision(revision),
   ];
 
   if (filtrado.lotes_no_encontrados.length > 0) {
@@ -521,7 +631,10 @@ function construirFilasComparacion(anuncios: AnuncioComparado[]): string[][] {
         : "—";
     const totalConfirmado = formatearEuros(a.coste_total_eur);
     const presupuesto =
-      a.estado_presupuesto ?? a.estado_presupuesto_estimado ?? "—";
+      a.estado_presupuesto === "por_confirmar" &&
+      a.estado_presupuesto_estimado === "fuera"
+        ? "fuera (est.)"
+        : (a.estado_presupuesto ?? a.estado_presupuesto_estimado ?? "—");
     const ahorro =
       a.ahorro_eur !== null
         ? formatearEuros(a.ahorro_eur)

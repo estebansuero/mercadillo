@@ -266,7 +266,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       const promptNames = promptsList.result.prompts.map((p) => p.name).sort();
       assert.deepEqual(promptNames, [
         "buscar_por_imagen",
-        "cazar_chollo",
+        "buscar_y_comparar",
         "evaluar_anuncio",
       ]);
 
