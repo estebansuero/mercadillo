@@ -1,4 +1,6 @@
-# Mercadillo
+<h1 align="center">
+  <img src="docs/assets/banner.svg" alt="Mercadillo" width="560">
+</h1>
 
 Motor **agent-first** (CLI JSON + servidor MCP + Agent Skill) para buscar, inspeccionar, filtrar y comparar artículos de segunda mano en España. **100 % gratuito y sin claves de API.**
 
