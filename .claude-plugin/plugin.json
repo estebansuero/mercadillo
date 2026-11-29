@@ -1,0 +1,12 @@
+{
+  "name": "mercadillo",
+  "version": "0.2.0",
+  "description": "Busca, filtra, inspecciona (con fotos) y compara segunda mano en España (Wallapop, Vinted, eBay España, Cash Converters y Milanuncios) sin claves de API.",
+  "author": {
+    "name": "estebansuero",
+    "url": "https://github.com/estebansuero"
+  },
+  "homepage": "https://github.com/estebansuero/mercadillo#readme",
+  "repository": "https://github.com/estebansuero/mercadillo",
+  "license": "MIT"
+}

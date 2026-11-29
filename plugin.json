@@ -1,0 +1,18 @@
+{
+  "name": "mercadillo",
+  "displayName": "Mercadillo",
+  "description": "Busca, filtra, inspecciona (con fotos) y compara segunda mano en España (Wallapop, Vinted, eBay España, Cash Converters y Milanuncios) sin claves de API.",
+  "version": "0.2.0",
+  "author": {
+    "name": "estebansuero",
+    "url": "https://github.com/estebansuero"
+  },
+  "homepage": "https://github.com/estebansuero/mercadillo#readme",
+  "repository": "https://github.com/estebansuero/mercadillo",
+  "logo": "docs/assets/icono-toldo.svg",
+  "suggestedPrompts": [
+    "Búscame una Nintendo Switch OLED por menos de 220 € y dime cuál merece más la pena",
+    "Compara precios de Kindle Paperwhite 11ª gen sin accesorios ni fundas",
+    "Evalúa si este anuncio de segunda mano está a buen precio"
+  ]
+}

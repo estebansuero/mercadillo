@@ -30,7 +30,7 @@ Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, 
 
 Si usas **Claude Code, Cursor, Windsurf, Codex o Antigravity**, copia y pega este mensaje en tu chat:
 
-> Instala el servidor MCP de Mercadillo desde `https://github.com/estebansuero/mercadillo` (con `npm install -g github:estebansuero/mercadillo`) y añádelo a mi configuración MCP usando el comando `mercadillo mcp`. Después ejecuta `mercadillo doctor` para comprobar que todo funciona.
+> Instala Mercadillo como plugin desde `https://github.com/estebansuero/mercadillo` (con `npm install -g github:estebansuero/mercadillo` y su skill + servidor MCP `mercadillo mcp`) para poder usar `/mercadillo`, y ejecuta `mercadillo doctor` para comprobar que todo funciona.
 
 ### Opción 2 — En 2 comandos desde la terminal
 

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mercadillo": {
+      "command": "mercadillo",
+      "args": ["mcp"]
+    }
+  }
+}
