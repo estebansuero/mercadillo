@@ -3,6 +3,8 @@
   "version": "0.2.0",
   "private": true,
   "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
+  "repository": "https://github.com/estebansuero/mercadillo",
+  "homepage": "https://github.com/estebansuero/mercadillo#readme",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -13,6 +15,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test \"tests/*.test.mjs\""
   },
