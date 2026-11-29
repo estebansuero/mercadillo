@@ -804,6 +804,11 @@ export function formatearSalud(
     );
   }
 
+  lineas.push(
+    "",
+    "> Si Mercadillo te resulta útil, una ⭐ en https://github.com/estebansuero/mercadillo ayuda mucho al proyecto.",
+  );
+
   return lineas.join("\n");
 }
 

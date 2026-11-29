@@ -8,6 +8,10 @@
   <em>100 % gratuito · Sin claves de API · Sin descargar Chromium extra</em>
 </p>
 
+<p align="center">
+  <a href="https://github.com/estebansuero/mercadillo/stargazers"><img src="https://img.shields.io/github/stars/estebansuero/mercadillo?style=flat&logo=github&label=Estrellas" alt="GitHub stars" height="20"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue.svg" alt="Licencia MIT" height="20"></a>&nbsp;<img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg" alt="Node.js 22+" height="20">
+</p>
+
 ---
 
 ## ¿Qué puedes pedirle a tu agente?
@@ -197,6 +201,14 @@ mercadillo sesion clear
 - [**Plataformas y limitaciones reales (`docs/PLATFORMS.md`)**](docs/PLATFORMS.md): filtros URL, fórmulas de comisiones, modos de navegador y limitaciones observadas en vivo.
 - [**Informe anti-bloqueo (`docs/INFORME_ANTIBLOQUEO.md`)**](docs/INFORME_ANTIBLOQUEO.md): mediciones en vivo sobre ritmo, caché, paginación y relevancia.
 - [**Skill de Mercadillo (`skills/mercadillo/SKILL.md`)**](skills/mercadillo/SKILL.md): instrucciones portables para agentes con o sin MCP.
+
+---
+
+## ¿Te ha ahorrado tiempo o dinero?
+
+Si Mercadillo te ha ayudado a encontrar un buen chollo (o a esquivar un sobreprecio), dejar una **[⭐ estrella en GitHub](https://github.com/estebansuero/mercadillo)** ayuda muchísimo a que más gente descubra el proyecto y a seguir manteniéndolo al día cuando las plataformas cambian su web.
+
+¿Has encontrado algún fallo o te gustaría añadir otra plataforma? [Abre un issue](https://github.com/estebansuero/mercadillo/issues) y lo revisamos.
 
 ---
 

@@ -112,7 +112,10 @@ Arquitectura (5 de 5 mercados en vivo sin API keys)
   - Navegador local (Chrome/Edge vía puppeteer-core, sin descargar Chromium): Wallapop y eBay (auto-minimizado en escritorio), Vinted (headless silencioso).
   - Respaldo opcional gratuito: SEARXNG_URL. Sin API keys.
   - Sesión persistente 24 h en ~/.mercadillo/sesion.json (override: MERCADILLO_SESSION_FILE).
-  - Envío honesto en 2 pasos: nunca inventa medias de envío; confirma el envío real con "inspeccionar".`;
+  - Envío honesto en 2 pasos: nunca inventa medias de envío; confirma el envío real con "inspeccionar".
+
+Repositorio y soporte
+  https://github.com/estebansuero/mercadillo`;
 
 function parsearNumero(
   valor: string | undefined,
