@@ -225,7 +225,7 @@ describe("ruido multilingüe y señales con negación", () => {
 });
 
 describe("profundidad, Milanuncios y comparar", () => {
-  it("Milanuncios aplica precio y orden en la URL (una sola página)", () => {
+  it("Milanuncios aplica precio y orden en la URL", () => {
     const url = MERCADOS_REGISTRY.milanuncios.construirUrlBusqueda({
       producto: "Kindle Paperwhite",
       precio_min_eur: 45,

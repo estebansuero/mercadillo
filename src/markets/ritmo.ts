@@ -1,7 +1,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { obtenerRutaSesion } from "../core/index.js";
+import {
+  normalizarTexto,
+  obtenerRutaSesion,
+  type FuenteDatos,
+  type Listing,
+  type Mercado,
+  type OrdenBusqueda,
+  type Profundidad,
+  type SearchQueryParsed,
+} from "../core/index.js";
 
 /**
  * Ritmo educado por plataforma, compartido entre procesos (CLI y MCP):
@@ -151,9 +160,325 @@ export const POLITICA_RITMO: Record<
     cache_ttl_ms: 0,
     enfriamiento_ms: 15 * 60_000,
   },
+  // Milanuncios (Imperva): una ráfaga de ~10 peticiones en 5 s dispara un CAPTCHA GeeTest
+  // que Mercadillo nunca resuelve. Espaciamos, cacheamos y respetamos el enfriamiento.
+  "www.milanuncios.com": {
+    intervalo_ms: 2_500,
+    cache_ttl_ms: 10 * 60_000,
+    // Medido: el CAPTCHA seguía activo > 70 min después de la ráfaga.
+    enfriamiento_ms: 60 * 60_000,
+  },
   "www.cashconverters.es": {
     intervalo_ms: 800,
     cache_ttl_ms: 10 * 60_000,
     enfriamiento_ms: 10 * 60_000,
   },
 };
+
+/** TTL por defecto de la caché de búsquedas parseadas (todos los mercados). */
+export const CACHE_BUSQUEDA_TTL_MS = 10 * 60_000;
+const MAX_ENTRADAS_BUCKET = 4;
+
+export interface EntradaCacheBusqueda {
+  mercado: Mercado;
+  fuente_datos: FuenteDatos;
+  producto_norm: string;
+  localidad_norm: string;
+  consultas_alt_norm: string[];
+  orden: OrdenBusqueda;
+  profundidad: Profundidad;
+  precio_min_eur: number | null;
+  precio_max_eur: number | null;
+  limite: number;
+  completo: boolean;
+  pasadas_ejecutadas: string[];
+  guardado_en_ms: number;
+  anuncios: Listing[];
+}
+
+export interface ResultadoCacheBusqueda {
+  entrada: EntradaCacheBusqueda;
+  anuncios: Listing[];
+}
+
+function obtenerTtlCacheBusquedaMs(overrideMs?: number): number {
+  if (overrideMs !== undefined) return overrideMs;
+  const env = process.env.MERCADILLO_CACHE_BUSQUEDA_TTL_MS;
+  if (env !== undefined) {
+    const parsed = Number(env);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return CACHE_BUSQUEDA_TTL_MS;
+}
+
+function directorioCacheBusquedas(): string {
+  return path.join(directorioBase(), "cache", "busquedas");
+}
+
+function normalizarConsultasAlt(alts?: string[]): string[] {
+  if (!alts?.length) return [];
+  return Array.from(
+    new Set(alts.map((a) => normalizarTexto(a)).filter(Boolean)),
+  ).sort();
+}
+
+function claveBucketBusqueda(
+  mercado: Mercado,
+  productoNorm: string,
+  localidadNorm: string,
+  consultasAltNorm: string[],
+): string {
+  const payload = JSON.stringify([mercado, productoNorm, localidadNorm, consultasAltNorm]);
+  return crypto.createHash("sha1").update(payload).digest("hex");
+}
+
+function rutaBucketBusqueda(
+  mercado: Mercado,
+  productoNorm: string,
+  localidadNorm: string,
+  consultasAltNorm: string[],
+): string {
+  const hash = claveBucketBusqueda(mercado, productoNorm, localidadNorm, consultasAltNorm);
+  return path.join(directorioCacheBusquedas(), `${hash}.json`);
+}
+
+function leerBucketBusqueda(ruta: string): EntradaCacheBusqueda[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ruta, "utf8")) as unknown;
+    if (Array.isArray(parsed)) return parsed as EntradaCacheBusqueda[];
+  } catch {
+    // sin caché o archivo corrupto
+  }
+  return [];
+}
+
+function ordenarLocalmente(anuncios: Listing[], orden: OrdenBusqueda): Listing[] {
+  if (orden === "baratos") {
+    return [...anuncios].sort((a, b) => {
+      const sinPrecio = Number(a.precio_eur === null) - Number(b.precio_eur === null);
+      if (sinPrecio !== 0) return sinPrecio;
+      return (a.precio_eur ?? Infinity) - (b.precio_eur ?? Infinity);
+    });
+  }
+  if (orden === "recientes") {
+    return [...anuncios].sort((a, b) => {
+      const tA = a.fecha_publicacion ? Date.parse(a.fecha_publicacion) : NaN;
+      const tB = b.fecha_publicacion ? Date.parse(b.fecha_publicacion) : NaN;
+      const vA = Number.isFinite(tA);
+      const vB = Number.isFinite(tB);
+      if (vA !== vB) return Number(vB) - Number(vA);
+      if (vA && vB) return tB - tA;
+      return 0;
+    });
+  }
+  return anuncios;
+}
+
+function dentroDeRangoCache(
+  anuncio: Listing,
+  min: number | undefined,
+  max: number | undefined,
+): boolean {
+  if (anuncio.precio_eur === null) return true;
+  if (min !== undefined && anuncio.precio_eur < min) return false;
+  if (max !== undefined && anuncio.precio_eur > max) return false;
+  return true;
+}
+
+/**
+ * Busca una entrada en caché que cubra la consulta en un mercado (incluido
+ * refinado local de `precio_min_eur`, `precio_max_eur`, `orden` o `excluir`).
+ */
+export function leerCacheBusqueda(
+  mercado: Mercado,
+  query: SearchQueryParsed,
+  limite: number,
+  opciones: {
+    soportaLocalidad: boolean;
+    consultasAlternativas?: string[];
+    ttlMs?: number;
+  },
+): ResultadoCacheBusqueda | null {
+  const ttlMs = obtenerTtlCacheBusquedaMs(opciones.ttlMs);
+  if (ttlMs <= 0) return null;
+
+  const productoNorm = normalizarTexto(query.producto);
+  const localidadNorm =
+    opciones.soportaLocalidad && query.localidad
+      ? normalizarTexto(query.localidad)
+      : "";
+  const altsNorm = normalizarConsultasAlt(opciones.consultasAlternativas);
+
+  const ruta = rutaBucketBusqueda(mercado, productoNorm, localidadNorm, altsNorm);
+  const ahora = Date.now();
+  const ordenSolicitado: OrdenBusqueda = query.orden ?? "relevancia";
+
+  const candidatas = leerBucketBusqueda(ruta).filter((e) => {
+    if (ahora - e.guardado_en_ms > ttlMs) return false;
+    // Profundidad: `maxima` cubre `auto` y `maxima`; `auto` solo cubre `auto`.
+    if (query.profundidad === "maxima" && e.profundidad !== "maxima") return false;
+    // Límite: si la entrada no es exhaustiva, debe cubrir al menos el límite pedido.
+    if (!e.completo && e.limite < limite) return false;
+    // Rango de precio: la entrada debe ser igual o más amplia que el refinado.
+    const cubreMin =
+      e.precio_min_eur === null ||
+      (query.precio_min_eur !== undefined && query.precio_min_eur >= e.precio_min_eur);
+    const cubreMax =
+      e.precio_max_eur === null ||
+      (query.precio_max_eur !== undefined && query.precio_max_eur <= e.precio_max_eur);
+    if (!cubreMin || !cubreMax) return false;
+
+    // Orden: exacto, ya cubierto en sus pasadas, o refinado a baratos/recientes desde relevancia.
+    const cubreOrden =
+      e.orden === ordenSolicitado ||
+      e.pasadas_ejecutadas.includes(`orden:${ordenSolicitado}`) ||
+      e.completo ||
+      (e.orden === "relevancia" &&
+        (ordenSolicitado === "baratos" || ordenSolicitado === "recientes"));
+    return cubreOrden;
+  });
+
+  if (candidatas.length === 0) return null;
+
+  // Prioriza coincidencia exacta de orden y, después, la más reciente.
+  candidatas.sort((a, b) => {
+    const exactoA = Number(a.orden === ordenSolicitado);
+    const exactoB = Number(b.orden === ordenSolicitado);
+    if (exactoA !== exactoB) return exactoB - exactoA;
+    return b.guardado_en_ms - a.guardado_en_ms;
+  });
+
+  const elegida = candidatas[0];
+  const filtrados = elegida.anuncios.filter((a) =>
+    dentroDeRangoCache(a, query.precio_min_eur, query.precio_max_eur),
+  );
+  const ordenados =
+    elegida.orden === ordenSolicitado
+      ? filtrados
+      : ordenarLocalmente(filtrados, ordenSolicitado);
+
+  return {
+    entrada: elegida,
+    anuncios: ordenados.slice(0, limite),
+  };
+}
+
+let ultimaPurgaBusquedas = 0;
+function purgarCacheBusquedasAntigua(dir: string): void {
+  const ahora = Date.now();
+  if (ahora - ultimaPurgaBusquedas < 10 * 60_000) return;
+  ultimaPurgaBusquedas = ahora;
+  try {
+    for (const nombre of fs.readdirSync(dir)) {
+      if (!nombre.endsWith(".json")) continue;
+      const ruta = path.join(dir, nombre);
+      const stat = fs.statSync(ruta);
+      if (ahora - stat.mtimeMs > 24 * 60 * 60_000) fs.unlinkSync(ruta);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Guarda los anuncios parseados de un mercado para reutilizarlos al refinar búsquedas. */
+export function guardarCacheBusqueda(
+  mercado: Mercado,
+  query: SearchQueryParsed,
+  datos: {
+    fuente_datos: FuenteDatos;
+    soportaLocalidad: boolean;
+    consultasAlternativas?: string[];
+    limite: number;
+    pasadas_ejecutadas: string[];
+    anuncios: Listing[];
+  },
+): void {
+  if (datos.anuncios.length === 0) return;
+
+  const productoNorm = normalizarTexto(query.producto);
+  const localidadNorm =
+    datos.soportaLocalidad && query.localidad
+      ? normalizarTexto(query.localidad)
+      : "";
+  const altsNorm = normalizarConsultasAlt(datos.consultasAlternativas);
+  const orden: OrdenBusqueda = query.orden ?? "relevancia";
+  const minEur = query.precio_min_eur ?? null;
+  const maxEur = query.precio_max_eur ?? null;
+
+  const nueva: EntradaCacheBusqueda = {
+    mercado,
+    fuente_datos: datos.fuente_datos,
+    producto_norm: productoNorm,
+    localidad_norm: localidadNorm,
+    consultas_alt_norm: altsNorm,
+    orden,
+    profundidad: query.profundidad,
+    precio_min_eur: minEur,
+    precio_max_eur: maxEur,
+    limite: datos.limite,
+    completo: datos.anuncios.length < datos.limite,
+    pasadas_ejecutadas: datos.pasadas_ejecutadas,
+    guardado_en_ms: Date.now(),
+    anuncios: datos.anuncios,
+  };
+
+  const ruta = rutaBucketBusqueda(mercado, productoNorm, localidadNorm, altsNorm);
+  try {
+    const dir = path.dirname(ruta);
+    fs.mkdirSync(dir, { recursive: true });
+    const ttl = Math.max(obtenerTtlCacheBusquedaMs(), 60_000);
+    const ahora = Date.now();
+    const previas = leerBucketBusqueda(ruta).filter(
+      (e) =>
+        ahora - e.guardado_en_ms <= ttl &&
+        !(
+          e.orden === nueva.orden &&
+          e.profundidad === nueva.profundidad &&
+          e.precio_min_eur === nueva.precio_min_eur &&
+          e.precio_max_eur === nueva.precio_max_eur
+        ),
+    );
+    const actualizadas = [nueva, ...previas].slice(0, MAX_ENTRADAS_BUCKET);
+    fs.writeFileSync(ruta, JSON.stringify(actualizadas), "utf8");
+    purgarCacheBusquedasAntigua(dir);
+  } catch {
+    // la caché es opcional
+  }
+}
+
+/**
+ * Busca un anuncio concreto en las búsquedas cacheadas recientes (hasta 24 h),
+ * útil como respaldo si la ficha individual se bloquea y aún no se guardó lote.
+ */
+export function buscarAnuncioEnCacheBusqueda(
+  mercado: Mercado,
+  id: string,
+  maxEdadMs = 24 * 60 * 60_000,
+): Listing | null {
+  const dir = directorioCacheBusquedas();
+  let archivos: Array<{ ruta: string; mtimeMs: number }> = [];
+  try {
+    const ahora = Date.now();
+    for (const nombre of fs.readdirSync(dir)) {
+      if (!nombre.endsWith(".json")) continue;
+      const ruta = path.join(dir, nombre);
+      const stat = fs.statSync(ruta);
+      if (ahora - stat.mtimeMs <= maxEdadMs) {
+        archivos.push({ ruta, mtimeMs: stat.mtimeMs });
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  archivos.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const archivo of archivos) {
+    const entradas = leerBucketBusqueda(archivo.ruta);
+    for (const e of entradas) {
+      if (e.mercado !== mercado) continue;
+      const encontrado = e.anuncios.find((a) => a.mercado === mercado && a.id === id);
+      if (encontrado) return encontrado;
+    }
+  }
+  return null;
+}

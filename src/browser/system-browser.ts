@@ -14,6 +14,7 @@ import {
   identificarAnuncio,
   MERCADOS_REGISTRY,
   paginaRinde,
+  saltarTarea,
   type AnuncioIdentificado,
   type ControlRendimiento,
   type TareaBusqueda,
@@ -83,6 +84,8 @@ export interface ResultadoBusquedaNavegador {
   peticiones?: number;
   /** Pasadas realmente ejecutadas (en `auto` se omiten las que ya no rinden). */
   pasadas_ejecutadas?: string[];
+  /** Comprobaciones JS sin CAPTCHA que el navegador completó solo (antes contaban como bloqueo). */
+  retos_superados?: number;
 }
 
 export interface ResultadoInspeccionNavegador {
@@ -292,6 +295,71 @@ export function detectarBloqueoNavegador(
   }
 
   return { bloqueado: false, motivo: null };
+}
+
+/**
+ * CAPTCHA o reto interactivo (GeeTest, hCaptcha, reCAPTCHA, Turnstile, DataDome…).
+ * Si aparece, Mercadillo se detiene: nunca lo resuelve ni interactúa con él.
+ */
+export function tieneCaptchaInteractivo(html: string): boolean {
+  return /geetest|hcaptcha|g-recaptcha|recaptcha\/api|captcha-box|cf-turnstile|captcha-delivery|px-captcha/i.test(
+    (html || "").slice(0, 120_000),
+  );
+}
+
+/** Tiempo máximo que se deja al navegador completar por sí solo un reto JS sin CAPTCHA. */
+export const ESPERA_RETO_AUTOMATICO_MS = 12_000;
+
+export interface ResultadoNavegacion {
+  status: number | null;
+  titulo: string;
+  html: string;
+  bloqueo: ResultadoBloqueoNavegador;
+  /** El navegador pasó solo una comprobación JS (p. ej. /splashui/challenge de eBay). */
+  reto_automatico: boolean;
+  ms_reto: number;
+}
+
+/**
+ * Navega y, si la plataforma muestra una comprobación del navegador **sin CAPTCHA**
+ * (HTTP 200, p. ej. «Disculpa la interrupción…» de eBay), deja que el propio
+ * navegador la complete como haría con cualquier persona: solo espera, sin clics
+ * ni scripts. Si hay CAPTCHA o un HTTP 403/429/503, devuelve el bloqueo al momento.
+ */
+export async function navegarConEsperaDeReto(
+  page: Page,
+  url: string,
+  timeoutMs = TIMEOUT_NAVEGADOR_MS,
+  esperaRetoMs = ESPERA_RETO_AUTOMATICO_MS,
+): Promise<ResultadoNavegacion> {
+  const res = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+  const status = res?.status() ?? null;
+  let titulo = await page.title().catch(() => "");
+  let html = await page.content().catch(() => "");
+  let bloqueo = detectarBloqueoNavegador(status, titulo, html);
+  if (!bloqueo.bloqueado || status !== 200 || tieneCaptchaInteractivo(html)) {
+    return { status, titulo, html, bloqueo, reto_automatico: false, ms_reto: 0 };
+  }
+
+  const inicio = Date.now();
+  while (Date.now() - inicio < esperaRetoMs) {
+    await new Promise((r) => setTimeout(r, 500));
+    titulo = await page.title().catch(() => "");
+    html = await page.content().catch(() => "");
+    if (tieneCaptchaInteractivo(html)) break;
+    // El reto redirige a la URL original: cuando ya no hay muro, la página real está cargando.
+    if (titulo && !detectarBloqueoNavegador(status, titulo, html).bloqueado) {
+      await page.waitForNetworkIdle({ idleTime: 300, timeout: 4_000 }).catch(() => {});
+      titulo = await page.title().catch(() => titulo);
+      html = await page.content().catch(() => html);
+      bloqueo = detectarBloqueoNavegador(status, titulo, html);
+      if (!bloqueo.bloqueado) {
+        return { status, titulo, html, bloqueo, reto_automatico: true, ms_reto: Date.now() - inicio };
+      }
+    }
+  }
+  bloqueo = detectarBloqueoNavegador(status, titulo, html);
+  return { status, titulo, html, bloqueo, reto_automatico: false, ms_reto: Date.now() - inicio };
 }
 
 function parsearPrecioTexto(txt: string | null | undefined): number | null {
@@ -540,18 +608,11 @@ export async function abrirPaginaNavegador(
   ): Promise<ResultadoPaginaNavegador> => {
     const page = await prepararPagina(browser, bloquearImagenes);
     try {
-      const res = await page.goto(url, {
-        waitUntil: "domcontentloaded",
-        timeout: timeoutMs,
-      });
-      const status = res?.status() ?? null;
-      const tituloInicial = await page.title().catch(() => "");
-      const htmlInicial = await page.content().catch(() => "");
-      const bloqueoInicial = detectarBloqueoNavegador(
-        status,
-        tituloInicial,
-        htmlInicial,
-      );
+      const nav = await navegarConEsperaDeReto(page, url, timeoutMs);
+      const status = nav.status;
+      const tituloInicial = nav.titulo;
+      const htmlInicial = nav.html;
+      const bloqueoInicial = nav.bloqueo;
       if (bloqueoInicial.bloqueado) {
         return {
           ok: false,
@@ -1097,6 +1158,7 @@ export async function buscarEnNavegadorMercado(
         },
       ];
   const inicio = Date.now();
+  let retosSuperados = 0;
 
   /** Carga una URL en la pestaña y devuelve los anuncios parseados o el bloqueo. */
   const cargarPagina = async (
@@ -1106,19 +1168,16 @@ export async function buscarEnNavegadorMercado(
     | { ok: true; anuncios: Listing[]; status: number | null; url: string }
     | { ok: false; bloqueado: boolean; error: string; status: number | null; url: string }
   > => {
-    const res = await page.goto(url, {
-      waitUntil: "domcontentloaded",
-      timeout: TIMEOUT_NAVEGADOR_MS,
-    });
-    const status = res?.status() ?? null;
-    const tituloInicial = await page.title().catch(() => "");
-    const htmlInicial = await page.content().catch(() => "");
-    const bloqueoInicial = detectarBloqueoNavegador(status, tituloInicial, htmlInicial);
-    if (bloqueoInicial.bloqueado) {
+    const nav = await navegarConEsperaDeReto(page, url);
+    const status = nav.status;
+    const tituloInicial = nav.titulo;
+    const htmlInicial = nav.html;
+    if (nav.reto_automatico) retosSuperados += 1;
+    if (nav.bloqueo.bloqueado) {
       return {
         ok: false,
         bloqueado: true,
-        error: bloqueoInicial.motivo ?? "Bloqueo detectado",
+        error: nav.bloqueo.motivo ?? "Bloqueo detectado",
         status,
         url: page.url(),
       };
@@ -1192,7 +1251,7 @@ export async function buscarEnNavegadorMercado(
 
     try {
       for (const tarea of tareas) {
-        if (tarea.condicional && control?.adaptativo && !rindeAnterior) continue;
+        if (saltarTarea(tarea, control, rindeAnterior, dedup.values())) continue;
         ejecutadas.push(tarea.etiqueta);
         const paginas = def.paginacionUrl ? Math.max(1, tarea.paginas) : 1;
         let aportados = 0;
@@ -1273,6 +1332,7 @@ export async function buscarEnNavegadorMercado(
           latencia_ms: Date.now() - inicio,
           peticiones,
           pasadas_ejecutadas: ejecutadas,
+          retos_superados: retosSuperados,
         };
       }
 
@@ -1289,6 +1349,7 @@ export async function buscarEnNavegadorMercado(
         latencia_ms: Date.now() - inicio,
         peticiones,
         pasadas_ejecutadas: ejecutadas,
+        retos_superados: retosSuperados,
       };
     } catch (err) {
       return {
@@ -1570,23 +1631,38 @@ export async function inspeccionarEnNavegador(
     identificado.mercado,
   ]);
 
+  // Mismo ritmo educado que la búsqueda: inspeccionar 5 fichas seguidas sin pausa
+  // provocaba 403 en eBay, y reintentar durante el bloqueo solo lo alarga.
+  const host = new URL(identificado.url).hostname.toLowerCase();
+  const politica = POLITICA_RITMO[host];
+  if (politica) {
+    const restante = enfriamientoRestante(host);
+    if (restante > 0) {
+      return {
+        ok: false,
+        estado: "bloqueado",
+        anuncio: null,
+        error: `${host} bloqueó una petición hace poco; Mercadillo no reintenta durante ${Math.ceil(restante / 60_000)} min para no alargar el bloqueo.`,
+        http_status: null,
+        latencia_ms: Date.now() - inicio,
+        modo_usado: null,
+      };
+    }
+  }
+
   try {
     return await conNavegadorSistema(async (browser, modoReal) => {
       const page = await prepararPagina(browser, true);
       try {
-        const res = await page.goto(identificado.url, {
-          waitUntil: "domcontentloaded",
-          timeout: TIMEOUT_NAVEGADOR_MS,
-        });
-        const status = res?.status() ?? null;
-        const tituloInicial = await page.title().catch(() => "");
-        const htmlInicial = await page.content().catch(() => "");
-
-        const bloqueoInicial = detectarBloqueoNavegador(
-          status,
-          tituloInicial,
-          htmlInicial,
-        );
+        if (politica) await esperarTurno(host, politica.intervalo_ms);
+        const nav = await navegarConEsperaDeReto(page, identificado.url);
+        const status = nav.status;
+        const tituloInicial = nav.titulo;
+        const htmlInicial = nav.html;
+        const bloqueoInicial = nav.bloqueo;
+        if (bloqueoInicial.bloqueado && politica) {
+          registrarBloqueo(host, politica.enfriamiento_ms);
+        }
         if (bloqueoInicial.bloqueado) {
           return {
             ok: false,

@@ -4,9 +4,11 @@ import {
   type SearchQuery,
 } from "../core/index.js";
 import {
+  debeSeguirPaginando,
   identificarAnuncio,
   MERCADOS_REGISTRY,
   paginaRinde,
+  saltarTarea,
   type ControlRendimiento,
   type TareaBusqueda,
 } from "./registry.js";
@@ -1074,7 +1076,7 @@ export async function buscarDirectoCashConverters(
   const ejecutadas: string[] = [];
 
   for (const tarea of tareas) {
-    if (tarea.condicional && control?.adaptativo && !rindeAnterior) continue;
+    if (saltarTarea(tarea, control, rindeAnterior, dedup.values())) continue;
     ejecutadas.push(tarea.etiqueta);
     const tamano = tarea.tamano ?? (tarea.limite > 24 || tarea.paginas > 1 ? 60 : undefined);
     let aportados = 0;
@@ -1135,64 +1137,100 @@ export async function buscarDirectoCashConverters(
   };
 }
 
+/** Milanuncios anuncia la página siguiente con `<link rel="next" href="...?pagina=N">`. */
+export function tieneSiguientePaginaMilanuncios(html: string): boolean {
+  return /<link[^>]+rel=["']next["'][^>]*>/i.test(html.slice(0, 60_000));
+}
+
 /**
- * Milanuncios por HTTP directo: una sola petición con los filtros de precio y
- * orden en la URL (`desde`, `hasta`, `orden`).
+ * Milanuncios por HTTP directo con paginación `?pagina=N` (41 anuncios por página),
+ * filtros de precio y orden en la URL (`desde`, `hasta`, `orden`). Usa el ritmo
+ * educado por host (intervalo, caché y enfriamiento tras CAPTCHA) de `ritmo.ts`.
  */
 export async function buscarDirectoMilanuncios(
   query: SearchQuery,
   tareas: TareaBusqueda[] = tareasPorDefecto(query),
+  control?: ControlRendimiento,
 ): Promise<ResultadoFuenteDirecta> {
   const inicio = Date.now();
   const def = MERCADOS_REGISTRY.milanuncios;
-  const url = def.construirUrlBusqueda(query);
-  const limite = Math.max(...tareas.map((t) => t.limite), 1);
+  const urlPrincipal = def.construirUrlBusqueda(query);
+  const dedup = new Map<string, Listing>();
+  let peticiones = 0;
+  let desdeCache = true;
+  let urlConsultada = urlPrincipal;
+  let primerError: { error: string; status: number | null; bloqueado: boolean } | null = null;
+  let algunaOk = false;
+  let rindeAnterior = true;
+  const ejecutadas: string[] = [];
 
-  const res = await fetchHtmlConRitmo(url, def.dominios);
-  const latencia_ms = Date.now() - inicio;
-
-  if (!res.ok) {
-    return {
-      mercado: "milanuncios",
-      fuente_datos: "directo",
-      estado: "error",
-      url_consultada: url,
-      anuncios: [],
-      error: res.error,
-      http_status: res.status,
-      latencia_ms,
-      peticiones: 1,
-      bloqueado: res.bloqueado,
-    };
+  for (const tarea of tareas) {
+    if (saltarTarea(tarea, control, rindeAnterior, dedup.values())) continue;
+    ejecutadas.push(tarea.etiqueta);
+    let aportados = 0;
+    for (let pagina = 1; pagina <= Math.max(1, tarea.paginas) && aportados < tarea.limite; pagina++) {
+      const url = def.construirUrlBusqueda(tarea.query, { pagina });
+      const res = await fetchHtmlConRitmo(url, def.dominios);
+      if (!res.ok) {
+        peticiones += 1;
+        primerError ??= { error: res.error, status: res.status, bloqueado: res.bloqueado };
+        break;
+      }
+      if (!res.desde_cache) {
+        peticiones += 1;
+        desdeCache = false;
+      }
+      const parseados = parsearHtmlMilanuncios(res.html, 500);
+      if (parseados.length === 0 && esPaginaVerificacion(res.html)) {
+        primerError ??= { error: MENSAJE_VERIFICACION_MANUAL, status: res.status, bloqueado: true };
+        break;
+      }
+      if (!algunaOk) urlConsultada = res.urlFinal;
+      algunaOk = true;
+      const nuevosLista: Listing[] = [];
+      for (const a of parseados) {
+        if (aportados >= tarea.limite) break;
+        if (dedup.has(a.id) || !dentroDeRango(a, tarea.query)) continue;
+        dedup.set(a.id, a);
+        aportados += 1;
+        nuevosLista.push(a);
+      }
+      rindeAnterior = paginaRinde(control, nuevosLista);
+      if (nuevosLista.length === 0 || !tieneSiguientePaginaMilanuncios(res.html)) break;
+      if (!debeSeguirPaginando(tarea, control, rindeAnterior, dedup.values())) break;
+    }
+    if (primerError?.bloqueado) break;
   }
 
-  const anuncios = parsearHtmlMilanuncios(res.html, 500)
-    .filter((a) => dentroDeRango(a, query))
-    .slice(0, limite);
-  if (anuncios.length === 0 && esPaginaVerificacion(res.html)) {
+  const latencia_ms = Date.now() - inicio;
+  if (!algunaOk && primerError) {
     return {
       mercado: "milanuncios",
       fuente_datos: "directo",
       estado: "error",
-      url_consultada: res.urlFinal,
+      url_consultada: urlPrincipal,
       anuncios: [],
-      error: MENSAJE_VERIFICACION_MANUAL,
-      http_status: res.status,
+      error: primerError.error,
+      http_status: primerError.status,
       latencia_ms,
-      peticiones: 1,
-      bloqueado: true,
+      peticiones,
+      pasadas_ejecutadas: ejecutadas,
+      bloqueado: primerError.bloqueado,
     };
   }
   return {
     mercado: "milanuncios",
     fuente_datos: "directo",
     estado: "ok",
-    url_consultada: res.urlFinal,
-    anuncios,
-    error: null,
-    http_status: res.status,
+    url_consultada: urlConsultada,
+    anuncios: Array.from(dedup.values()),
+    error: primerError
+      ? `Bloqueo parcial tras ${dedup.size} anuncios: ${primerError.error}`
+      : null,
+    http_status: 200,
     latencia_ms,
-    peticiones: res.desde_cache ? 0 : 1,
-    desde_cache: res.desde_cache,
+    peticiones,
+    pasadas_ejecutadas: ejecutadas,
+    desde_cache: desdeCache,
   };
 }

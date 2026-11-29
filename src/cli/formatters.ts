@@ -398,6 +398,13 @@ export function resumirInspeccionSinBase64(
     imagenes_omitidas: resultado.imagenes_omitidas,
     error: resultado.error,
     latencia_ms: resultado.latencia_ms,
+    ...(resultado.detalle_parcial
+      ? {
+          detalle_parcial: true,
+          desde_cache_busqueda: resultado.desde_cache_busqueda ?? true,
+          aviso_parcial: resultado.aviso_parcial ?? null,
+        }
+      : {}),
   };
 }
 
@@ -426,10 +433,15 @@ export function formatearInspeccion(
   const a = resultado.anuncio;
   const est = resultado.estimacion_coste;
   const lineas: string[] = [
-    `### Ficha de anuncio (${a.mercado}): ${a.titulo}`,
+    `### Ficha de anuncio (${a.mercado}): ${a.titulo}${resultado.detalle_parcial ? " *(datos de búsqueda)*" : ""}`,
     `- URL: ${a.url}${resultado.modo_navegador_usado ? ` · Modo navegador: ${resultado.modo_navegador_usado}` : ""}`,
     `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${formatearEnvioHonesto(a.envio_eur ?? est?.envio_confirmado_eur ?? null, (a.envio_eur ?? est?.envio_confirmado_eur ?? null) === null)}** · Comisión: **${a.comisiones_eur !== null ? formatearEuros(a.comisiones_eur) : est?.comisiones_estimadas_eur !== null && est?.comisiones_estimadas_eur !== undefined ? `~${formatearEuros(est.comisiones_estimadas_eur)}` : "—"}**`,
   ];
+  if (resultado.detalle_parcial) {
+    lineas.push(
+      `- Nota: ficha parcial recuperada de la búsqueda reciente (la página individual no estuvo disponible${resultado.aviso_parcial ? `: ${resultado.aviso_parcial}` : ""}).`,
+    );
+  }
 
   const meta: string[] = [];
   if (a.reservado !== null) meta.push(`Reservado: ${a.reservado ? "SÍ" : "no"}`);

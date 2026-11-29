@@ -410,6 +410,14 @@ function evaluarContraConsulta(
     }
   }
 
+  // 6. Generación explícita distinta en ambos («11ª generación» frente a «7 generación»).
+  const genConsulta = extraerGeneracion(consulta.original);
+  const genTitulo = genConsulta ? extraerGeneracion(tituloNorm) : null;
+  if (genConsulta && genTitulo && genConsulta !== genTitulo) {
+    motivos.push(`otra generación (${genTitulo}ª, no ${genConsulta}ª)`);
+    bajar("baja");
+  }
+
   // Consultas formadas solo por marca(s): exige al menos una marca.
   if (
     consulta.modelos.length === 0 &&

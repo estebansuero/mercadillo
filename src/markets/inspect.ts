@@ -1,4 +1,5 @@
 import {
+  buscarAnuncioEnSesion,
   estimarCostePlataforma,
   InspectInputSchema,
   type EstimacionCostePlataforma,
@@ -13,6 +14,7 @@ import {
   parsearDetalleCashConverters,
   parsearDetalleMilanuncios,
 } from "./parsers.js";
+import { buscarAnuncioEnCacheBusqueda } from "./ritmo.js";
 import {
   detectarNavegadorSistema,
   inspeccionarEnNavegador,
@@ -61,6 +63,12 @@ export interface ResultadoInspeccionAnuncio {
   imagenes_omitidas: ImagenOmitida[];
   error: string | null;
   latencia_ms: number;
+  /** `true` si la ficha en vivo falló/estaba bloqueada y se devolvieron los datos de la búsqueda reciente. */
+  detalle_parcial?: boolean;
+  /** `true` si el anuncio proviene de la sesión o caché local de búsquedas. */
+  desde_cache_busqueda?: boolean;
+  /** Motivo por el que no se pudo abrir la ficha completa en vivo cuando `detalle_parcial` es `true`. */
+  aviso_parcial?: string | null;
 }
 
 function normalizarMimeImagen(contentType: string | null): MimeImagenPermitido | null {
@@ -392,6 +400,22 @@ export async function inspeccionarAnuncio(
     }
   }
 
+  let detalleParcial = false;
+  let avisoParcial: string | null = null;
+
+  if (!anuncio && (estado === "bloqueado" || estado === "error")) {
+    const respaldo =
+      buscarAnuncioEnSesion(identificado.mercado, identificado.id) ??
+      buscarAnuncioEnCacheBusqueda(identificado.mercado, identificado.id);
+    if (respaldo) {
+      anuncio = respaldo;
+      detalleParcial = true;
+      avisoParcial = error;
+      estado = "ok";
+      error = null;
+    }
+  }
+
   if (!anuncio) {
     return {
       ok: false,
@@ -421,9 +445,15 @@ export async function inspeccionarAnuncio(
 
   let imagenes_adjuntas: ImagenAdjunta[] = [];
   let imagenes_omitidas: ImagenOmitida[] = [];
-  if (parsed.incluir_imagenes && anuncio.imagenes.length > 0) {
+  const urlsImagenes =
+    anuncio.imagenes.length > 0
+      ? anuncio.imagenes
+      : anuncio.imagen_url
+        ? [anuncio.imagen_url]
+        : [];
+  if (parsed.incluir_imagenes && urlsImagenes.length > 0) {
     const desc = await descargarImagenesSeguras(
-      anuncio.imagenes,
+      urlsImagenes,
       parsed.max_imagenes,
     );
     imagenes_adjuntas = desc.imagenes_adjuntas;
@@ -443,5 +473,12 @@ export async function inspeccionarAnuncio(
     imagenes_omitidas,
     error: null,
     latencia_ms: Date.now() - inicio,
+    ...(detalleParcial
+      ? {
+          detalle_parcial: true,
+          desde_cache_busqueda: true,
+          aviso_parcial: avisoParcial,
+        }
+      : {}),
   };
 }

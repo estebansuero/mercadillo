@@ -12,11 +12,15 @@ import {
   type Profundidad,
 } from "../core/index.js";
 import {
+  debeSeguirPaginando,
   identificarAnuncio,
   MERCADOS_REGISTRY,
   obtenerMercado,
   paginaRinde,
   prepararBusqueda,
+  consultaRelajada,
+  saltarTarea,
+  UMBRAL_ESCASEZ,
   type AnuncioIdentificado,
   type DefinicionMercado,
   type FiltrosUrlSoportados,
@@ -25,6 +29,14 @@ import {
   type PlanBusqueda,
   type TareaBusqueda,
 } from "./registry.js";
+import {
+  buscarAnuncioEnCacheBusqueda,
+  CACHE_BUSQUEDA_TTL_MS,
+  guardarCacheBusqueda,
+  leerCacheBusqueda,
+  type EntradaCacheBusqueda,
+  type ResultadoCacheBusqueda,
+} from "./ritmo.js";
 import {
   buscarDirectoCashConverters,
   buscarDirectoMilanuncios,
@@ -80,6 +92,16 @@ export {
   identificarAnuncio,
   prepararBusqueda,
   paginaRinde,
+  consultaRelajada,
+  saltarTarea,
+  debeSeguirPaginando,
+  UMBRAL_ESCASEZ,
+  CACHE_BUSQUEDA_TTL_MS,
+  leerCacheBusqueda,
+  guardarCacheBusqueda,
+  buscarAnuncioEnCacheBusqueda,
+  type EntradaCacheBusqueda,
+  type ResultadoCacheBusqueda,
   type ControlRendimiento,
   type TareaBusqueda,
   type DefinicionMercado,
@@ -169,6 +191,8 @@ export interface ResultadoFuenteBusqueda {
   pasadas: string[];
   /** Pasadas omitidas en `auto` porque la anterior ya no aportaba anuncios relevantes. */
   pasadas_omitidas: string[];
+  /** `true` si los anuncios se sirvieron desde la caché local de búsquedas (0 peticiones). */
+  desde_cache?: boolean;
 }
 
 export interface ResultadoBusquedaFuentes {
@@ -204,6 +228,15 @@ export const CONFIG_PROFUNDIDAD: Record<
 /** Umbral de rendimiento para seguir buscando en modo `auto`. */
 export const UMBRAL_RENDIMIENTO = { minimoRelevantes: 5, proporcionMinima: 0.3 };
 
+/**
+ * Milanuncios pagina con `?pagina=N` (41 anuncios).
+ * - En `auto`: pide 1 página y solo pasa a la 2.ª si hay < `UMBRAL_ESCASEZ` relevantes
+ *   (evita multiplicar peticiones contra Imperva cuando la página 1 ya basta).
+ * - En `maxima`: hasta 3 páginas (~123 anuncios); más allá el riesgo de CAPTCHA no compensa.
+ */
+export const PAGINAS_AUTO_MILANUNCIOS = 2;
+export const PAGINAS_MAX_MILANUNCIOS = 3;
+
 // eBay limita por IP con pocas peticiones: las consultas alternativas solo se lanzan
 // allí si el agente lo pide expresamente con `mercados_alternativas`.
 const MERCADOS_ALTERNATIVAS_DEFECTO: Mercado[] = ["vinted"];
@@ -220,7 +253,7 @@ function redondearFranja(valor: number): number {
  * - Wallapop (sin paginación por URL): pasadas por orden y franjas de precio,
  * - consultas alternativas (traducciones del agente), por defecto solo en Vinted.
  * Las pasadas extra son `condicional`: en `auto` se saltan si la anterior ya no rendía.
- * Milanuncios: una sola petición (filtros de precio y orden en la URL).
+ * Milanuncios: pasada principal paginada (`?pagina=N`, máx. 3 páginas).
  * eBay: una sola página de 240 (limita por IP las búsquedas seguidas).
  */
 export function construirTareas(
@@ -239,12 +272,49 @@ export function construirTareas(
       : mercado === "cashconverters"
         ? 60
         : undefined;
-  const paginas = mercado === "ebay" ? 1 : config.paginas;
+  const paginas =
+    mercado === "ebay"
+      ? 1
+      : mercado === "milanuncios"
+        ? config.adaptativo
+          ? PAGINAS_AUTO_MILANUNCIOS
+          : Math.min(config.paginas, PAGINAS_MAX_MILANUNCIOS)
+        : config.paginas;
+
+  // eBay entrega 240 tarjetas en la única página que se pide: recortarlas al límite
+  // por defecto (150) tiraba anuncios ya descargados. Solo si el agente no fijó un límite.
+  const limitePrincipal =
+    mercado === "ebay" && query.limite_por_mercado === undefined ? Math.max(limite, 240) : limite;
 
   const tareas: TareaBusqueda[] = [
-    { query, paginas, limite, tamano, etiqueta: "principal" },
+    {
+      query,
+      paginas,
+      limite: limitePrincipal,
+      tamano,
+      etiqueta: "principal",
+      ...(mercado === "milanuncios" && config.adaptativo
+        ? { paginarSoloSiEscaso: true }
+        : {}),
+    },
   ];
+  // Milanuncios: solo la pasada principal (en `auto`, página 2 solo si hay < 10 relevantes).
+  // Sin pasada ampliada ni pasadas por orden: cada petición extra acerca el CAPTCHA de Imperva.
   if (mercado === "milanuncios") return tareas;
+
+  // Consulta demasiado específica («switch oled blanca», «kindle 11ª generación»):
+  // si la principal trae < UMBRAL_ESCASEZ relevantes, una pasada con la consulta relajada.
+  const relajada = consultaRelajada(query.producto);
+  if (relajada) {
+    tareas.push({
+      query: { ...query, producto: relajada },
+      paginas: 1,
+      limite: mitad,
+      tamano,
+      etiqueta: `ampliada:${relajada}`,
+      soloSiEscaso: true,
+    });
+  }
 
   const conOrden = (orden: "baratos" | "recientes"): TareaBusqueda => ({
     query: { ...query, orden },
@@ -420,8 +490,13 @@ export async function buscarEnFuentes(
     ? detectarNavegadorSistema()
     : { disponible: false, ejecutable: null, navegador: null };
 
-  const fuentesDirectas = plan.fuentes.filter((f) => f.soporta_directo);
-  const fuentesNoDirectas = plan.fuentes.filter((f) => !f.soporta_directo);
+  const mercadosAlt = query.mercados_alternativas ?? MERCADOS_ALTERNATIVAS_DEFECTO;
+  const limiteParaMercado = (mercado: Mercado): number =>
+    mercado === "ebay" && query.limite_por_mercado === undefined
+      ? Math.max(limite, 240)
+      : limite;
+  const altsParaMercado = (mercado: Mercado): string[] | undefined =>
+    mercadosAlt.includes(mercado) ? query.consultas_alternativas : undefined;
 
   const resultadosPorMercado = new Map<
     Mercado,
@@ -433,8 +508,46 @@ export async function buscarEnFuentes(
       latencia_ms: number | null;
       peticiones?: number;
       pasadas_ejecutadas?: string[];
+      desde_cache?: boolean;
     }
   >();
+
+  // 0. Caché local de búsquedas (todos los mercados): si una búsqueda reciente
+  //    cubre la consulta o su refinado (precio, orden, excluir), evitamos golpear
+  //    la plataforma y ni siquiera lanzamos el navegador si todos aciertan caché.
+  const fuentesDirectas: FuentePreparada[] = [];
+  const fuentesNoDirectas: FuentePreparada[] = [];
+
+  for (const f of plan.fuentes) {
+    const def = MERCADOS_REGISTRY[f.mercado];
+    const puedeUsarCache = f.soporta_directo || infoNavegador.disponible;
+    const hit = puedeUsarCache
+      ? leerCacheBusqueda(f.mercado, query, limiteParaMercado(f.mercado), {
+          soportaLocalidad: def.filtrosUrl.localidad,
+          consultasAlternativas: altsParaMercado(f.mercado),
+        })
+      : null;
+
+    if (hit) {
+      resultadosPorMercado.set(f.mercado, {
+        estado: "ok",
+        fuente_datos: hit.entrada.fuente_datos,
+        anuncios: hit.anuncios,
+        error: null,
+        latencia_ms: 0,
+        peticiones: 0,
+        pasadas_ejecutadas: hit.entrada.pasadas_ejecutadas,
+        desde_cache: true,
+      });
+      continue;
+    }
+
+    if (f.soporta_directo) {
+      fuentesDirectas.push(f);
+    } else {
+      fuentesNoDirectas.push(f);
+    }
+  }
 
   let navegadorUsado: string | null = null;
   let modoNavegadorUsado: ModoNavegadorEfectivo | null = null;
@@ -446,7 +559,7 @@ export async function buscarEnFuentes(
       const res =
         f.mercado === "cashconverters"
           ? await buscarDirectoCashConverters(query, tareas, control)
-          : await buscarDirectoMilanuncios(query, tareas);
+          : await buscarDirectoMilanuncios(query, tareas, control);
       return { fuente: f, res };
     }),
   );
@@ -514,11 +627,24 @@ export async function buscarEnFuentes(
         estado: "ok",
         fuente_datos: "directo",
         anuncios: res.anuncios,
-        error: null,
+        error: res.error,
         latencia_ms: res.latencia_ms,
         peticiones: res.peticiones,
         pasadas_ejecutadas: res.pasadas_ejecutadas,
+        desde_cache: res.desde_cache,
       });
+      if (!res.error && res.anuncios.length > 0) {
+        guardarCacheBusqueda(fuente.mercado, query, {
+          fuente_datos: "directo",
+          soportaLocalidad: MERCADOS_REGISTRY[fuente.mercado].filtrosUrl.localidad,
+          consultasAlternativas: altsParaMercado(fuente.mercado),
+          limite: limiteParaMercado(fuente.mercado),
+          pasadas_ejecutadas:
+            res.pasadas_ejecutadas ??
+            (tareasPorMercado.get(fuente.mercado) ?? []).map((t) => t.etiqueta),
+          anuncios: res.anuncios,
+        });
+      }
     } else {
       const esBloqueo =
         res.bloqueado === true ||
@@ -538,6 +664,8 @@ export async function buscarEnFuentes(
   }
 
   for (const { fuente, res } of resultadosNavegador) {
+    const pasadasNav =
+      "pasadas_ejecutadas" in res ? res.pasadas_ejecutadas : undefined;
     resultadosPorMercado.set(fuente.mercado, {
       estado: res.estado,
       fuente_datos: "navegador",
@@ -545,8 +673,20 @@ export async function buscarEnFuentes(
       error: res.error,
       latencia_ms: res.latencia_ms,
       peticiones: "peticiones" in res ? res.peticiones : undefined,
-      pasadas_ejecutadas: "pasadas_ejecutadas" in res ? res.pasadas_ejecutadas : undefined,
+      pasadas_ejecutadas: pasadasNav,
     });
+    if (res.estado === "ok" && !res.error && res.anuncios.length > 0) {
+      guardarCacheBusqueda(fuente.mercado, query, {
+        fuente_datos: "navegador",
+        soportaLocalidad: MERCADOS_REGISTRY[fuente.mercado].filtrosUrl.localidad,
+        consultasAlternativas: altsParaMercado(fuente.mercado),
+        limite: limiteParaMercado(fuente.mercado),
+        pasadas_ejecutadas:
+          pasadasNav ??
+          (tareasPorMercado.get(fuente.mercado) ?? []).map((t) => t.etiqueta),
+        anuncios: res.anuncios,
+      });
+    }
     if (res.estado !== "ok" && searxngUrl) {
       fuentesParaSearxng.push(fuente);
     }
@@ -654,6 +794,7 @@ export async function buscarEnFuentes(
             .map((t) => t.etiqueta)
             .filter((e) => !r.pasadas_ejecutadas?.includes(e))
         : [],
+      ...(r.desde_cache ? { desde_cache: true } : {}),
     });
   }
 

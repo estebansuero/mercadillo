@@ -23,7 +23,7 @@ export interface DefinicionMercado {
   readonly filtrosUrl: FiltrosUrlSoportados;
   /**
    * URL pública de resultados. `pagina` (1-based) y `tamano` solo se aplican en
-   * mercados con paginación por URL (Vinted, eBay, Cash Converters).
+   * mercados con paginación por URL (Vinted, eBay, Cash Converters, Milanuncios).
    */
   construirUrlBusqueda(query: SearchQuery, paginacion?: PaginacionUrl): string;
   /** Si la plataforma admite paginación por URL. */
@@ -48,6 +48,90 @@ export interface TareaBusqueda {
   etiqueta: string;
   /** En profundidad `auto`, solo se ejecuta si la pasada anterior aún aportaba anuncios relevantes. */
   condicional?: boolean;
+  /**
+   * Pasada de ampliación: solo se ejecuta si lo acumulado hasta ahora trae menos de
+   * `UMBRAL_ESCASEZ` anuncios relevantes (consulta demasiado específica).
+   */
+  soloSiEscaso?: boolean;
+  /**
+   * Paginación conservadora (p. ej. Milanuncios en `auto`): tras la página 1, solo
+   * avanza a la página siguiente si lo acumulado tiene menos de `UMBRAL_ESCASEZ` relevantes.
+   */
+  paginarSoloSiEscaso?: boolean;
+}
+
+/** Por debajo de este número de anuncios relevantes, se lanza la pasada de ampliación. */
+export const UMBRAL_ESCASEZ = 10;
+
+const COLORES =
+  /^(?:blanc[oa]s?|negr[oa]s?|azul(?:es)?|roj[oa]s?|gris(?:es)?|rosa|verde|amarill[oa]|morad[oa]|lila|plata|platead[oa]|dorad[oa]|oro|beige|marron|naranja|granate|turquesa|white|black|blue|red|grey|gray|pink|green|silver|gold)$/;
+const ESTADO = /^(?:nuev[oa]s?|usad[oa]s?|seminuev[oa]|precintad[oa]|impecable|perfecto|estado|como|segunda|mano|barat[oa]|oferta|original)$/;
+
+/**
+ * Consulta «relajada» para cuando la original es tan específica que casi no trae
+ * resultados: quita color, generación («11ª generación»), capacidad («128gb») y
+ * palabras de estado/venta. El filtro de relevancia sigue juzgando contra la
+ * consulta ORIGINAL, así que una capacidad o generación distinta sigue saliendo `baja`.
+ * Devuelve `null` si no hay nada que relajar o quedarían menos de 2 palabras.
+ */
+export function consultaRelajada(producto: string): string | null {
+  const sinAcentos = (t: string) => t.normalize("NFD").replace(/\p{Mark}+/gu, "").toLowerCase();
+  const limpio = sinAcentos(producto)
+    .replace(/\b\d{1,2}\s*(?:a|ª|º|o)?\s*(?:gen\b\.?|generacion|generation)/g, " ")
+    .replace(/\b(?:gen|generacion|generation)\.?\s*\d{1,2}\b/g, " ")
+    .replace(/\b\d+\s?(?:gb|tb)\b/g, " ");
+  const palabras = (limpio.match(/[\p{Letter}\p{Number}]+/gu) ?? []).filter(
+    (w) => !COLORES.test(w) && !ESTADO.test(w) && w !== "de" && w !== "en" && w !== "con",
+  );
+  const original = (sinAcentos(producto).match(/[\p{Letter}\p{Number}]+/gu) ?? []).join(" ");
+  const relajada = palabras.join(" ");
+  if (palabras.length < 2 || relajada === original) return null;
+  return relajada;
+}
+
+/**
+ * Decide si una pasada se salta: las `condicional` cuando la anterior ya no rendía
+ * (modo auto) y las `soloSiEscaso` cuando ya hay suficientes anuncios relevantes.
+ */
+export function saltarTarea(
+  tarea: TareaBusqueda,
+  control: ControlRendimiento | undefined,
+  rindeAnterior: boolean,
+  acumulados: Iterable<{ titulo: string }>,
+): boolean {
+  if (tarea.condicional && control?.adaptativo && !rindeAnterior) return true;
+  if (tarea.soloSiEscaso) {
+    if (!control) return true;
+    let relevantes = 0;
+    for (const a of acumulados) {
+      if (control.esRelevante(a.titulo) && ++relevantes >= UMBRAL_ESCASEZ) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decide si merece la pena pedir la página siguiente dentro de una misma pasada:
+ * - Si `paginarSoloSiEscaso` está activo, solo continúa cuando aún hay menos de
+ *   `UMBRAL_ESCASEZ` anuncios relevantes acumulados (ahorra peticiones en hosts estrictos).
+ * - En caso contrario, en modo `auto` continúa solo si la página anterior rindió.
+ */
+export function debeSeguirPaginando(
+  tarea: TareaBusqueda,
+  control: ControlRendimiento | undefined,
+  rindeAnterior: boolean,
+  acumulados: Iterable<{ titulo: string }>,
+): boolean {
+  if (tarea.paginarSoloSiEscaso) {
+    if (!control) return false;
+    let relevantes = 0;
+    for (const a of acumulados) {
+      if (control.esRelevante(a.titulo) && ++relevantes >= UMBRAL_ESCASEZ) return false;
+    }
+    return true;
+  }
+  if (control?.adaptativo && !rindeAnterior) return false;
+  return true;
 }
 
 /**
@@ -245,9 +329,9 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: true,
     },
-    // Una sola página por búsqueda (sin paginación).
-    paginacionUrl: false,
-    construirUrlBusqueda(query) {
+    // Paginación SSR `?pagina=N` (41 anuncios por página; la página anuncia `<link rel="next">`).
+    paginacionUrl: true,
+    construirUrlBusqueda(query, paginacion) {
       const slugProducto = slugificar(query.producto);
       const slugLocalidad = query.localidad ? slugificar(query.localidad) : "";
       const base = slugProducto
@@ -268,6 +352,10 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
         hasta:
           query.precio_max_eur !== undefined ? String(query.precio_max_eur) : undefined,
         orden: query.orden ? ordenMap[query.orden] : undefined,
+        pagina:
+          paginacion?.pagina && paginacion.pagina > 1
+            ? String(paginacion.pagina)
+            : undefined,
       });
     },
     construirConsultaWeb(query) {

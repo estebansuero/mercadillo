@@ -90,6 +90,7 @@ export {
   guardarLote,
   obtenerLotes,
   listarLotes,
+  buscarAnuncioEnSesion,
   filtrarLotes,
   descartarAnuncios,
   aceptarAnuncios,

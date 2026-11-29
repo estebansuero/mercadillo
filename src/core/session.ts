@@ -395,6 +395,27 @@ export function listarLotes(ahoraMs?: number): ListarLotesResultado {
   };
 }
 
+/**
+ * Busca un anuncio ya guardado en los lotes activos de la sesión (más reciente primero).
+ * Permite a `inspeccionar_anuncio` ofrecer los datos ya obtenidos en la búsqueda
+ * si la ficha individual está bloqueada o en enfriamiento.
+ */
+export function buscarAnuncioEnSesion(
+  mercado: Mercado,
+  id: string,
+  ahoraMs?: number,
+): Listing | null {
+  const cache = cargarEstado(ahoraMs ?? Date.now());
+  const lotes = Array.from(cache.lotes.values()).reverse();
+  for (const lote of lotes) {
+    const encontrado = lote.anuncios.find(
+      (a) => a.mercado === mercado && a.id === id,
+    );
+    if (encontrado) return encontrado;
+  }
+  return null;
+}
+
 export function descartarAnuncios(
   claves: string[],
 ): { descartados: string[]; anadidos: number } {
