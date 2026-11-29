@@ -96,6 +96,8 @@ export interface ResultadoInspeccionNavegador {
   http_status: number | null;
   latencia_ms: number;
   modo_usado: ModoNavegadorEfectivo | null;
+  /** Desglose textual del envío confirmado en la ficha (p. ej. punto de recogida vs domicilio). */
+  envio_detalle?: string | null;
 }
 
 /**
@@ -1395,7 +1397,222 @@ export async function buscarEnNavegadorMercado(
   }
 }
 
-function extraerDetalleWallapopDeNextData(
+function formatearEurCorto(valor: number): string {
+  return `${valor.toFixed(2).replace(".", ",")} €`;
+}
+
+function leerImporteOpcionEnvioWallapop(opcion: unknown): number | null {
+  if (!opcion || typeof opcion !== "object") return null;
+  const o = opcion as {
+    discountCost?: { amount?: unknown; currency?: unknown } | null;
+    cost?: { amount?: unknown; currency?: unknown } | null;
+  };
+  for (const bloque of [o.discountCost, o.cost]) {
+    if (!bloque || typeof bloque !== "object") continue;
+    const moneda =
+      typeof bloque.currency === "string" ? bloque.currency.toUpperCase() : "EUR";
+    if (moneda !== "EUR") continue;
+    if (
+      typeof bloque.amount === "number" &&
+      Number.isFinite(bloque.amount) &&
+      bloque.amount >= 0 &&
+      bloque.amount <= 1_000_000
+    ) {
+      return redondearEuros(bloque.amount);
+    }
+  }
+  return null;
+}
+
+function extraerEnvioWallapop(
+  item: Record<string, unknown> | null,
+  deliveryInfo: Record<string, unknown> | null,
+  bodyText: string,
+): {
+  envioDisponible: boolean | null;
+  envioEur: number | null;
+  envioDetalle: string | null;
+} {
+  const shippingObj = item?.shipping as
+    | {
+        isShippingAllowedByUser?: unknown;
+        isItemShippable?: unknown;
+        userAllowsShipping?: unknown;
+        itemIsShippable?: unknown;
+      }
+    | undefined;
+
+  const allowedUser =
+    typeof shippingObj?.isShippingAllowedByUser === "boolean"
+      ? shippingObj.isShippingAllowedByUser
+      : typeof shippingObj?.userAllowsShipping === "boolean"
+        ? shippingObj.userAllowsShipping
+        : null;
+  const shippableItem =
+    typeof shippingObj?.isItemShippable === "boolean"
+      ? shippingObj.isItemShippable
+      : typeof shippingObj?.itemIsShippable === "boolean"
+        ? shippingObj.itemIsShippable
+        : null;
+  const deliveryAllowed =
+    typeof deliveryInfo?.shippingAllowed === "boolean"
+      ? deliveryInfo.shippingAllowed
+      : null;
+
+  let envioDisponible: boolean | null = null;
+  if (deliveryAllowed !== null) {
+    envioDisponible = deliveryAllowed;
+  } else if (allowedUser !== null && shippableItem !== null) {
+    envioDisponible = allowedUser && shippableItem;
+  } else if (allowedUser !== null) {
+    envioDisponible = allowedUser;
+  } else if (shippableItem !== null) {
+    envioDisponible = shippableItem;
+  }
+
+  if (envioDisponible === false) {
+    return { envioDisponible: false, envioEur: null, envioDetalle: null };
+  }
+
+  const options = Array.isArray(deliveryInfo?.deliveryOptions)
+    ? (deliveryInfo.deliveryOptions as Array<Record<string, unknown>>)
+    : [];
+
+  let minOffice: number | null = null;
+  let minHome: number | null = null;
+  let minAny: number | null = null;
+
+  for (const opt of options) {
+    const amount = leerImporteOpcionEnvioWallapop(opt);
+    if (amount === null) continue;
+    if (minAny === null || amount < minAny) minAny = amount;
+    const method =
+      typeof opt.method === "string" ? opt.method.toUpperCase() : "";
+    if (method === "CARRIER_OFFICE" || method === "PICKUP_POINT") {
+      if (minOffice === null || amount < minOffice) minOffice = amount;
+    } else if (method === "BUYER_ADDRESS" || method === "HOME_DELIVERY") {
+      if (minHome === null || amount < minHome) minHome = amount;
+    }
+  }
+
+  if (minAny !== null) {
+    let envioDetalle: string;
+    if (minOffice !== null && minHome !== null && minOffice !== minHome) {
+      envioDetalle = `Envío confirmado en ficha: ${formatearEurCorto(minOffice)} (punto de recogida) · ${formatearEurCorto(minHome)} (a domicilio).`;
+    } else if (minAny === 0) {
+      envioDetalle = "Envío gratis confirmado en ficha.";
+    } else if (minHome !== null && minOffice === null) {
+      envioDetalle = `Envío confirmado en ficha: ${formatearEurCorto(minHome)} (a domicilio).`;
+    } else if (minOffice !== null && minHome === null) {
+      envioDetalle = `Envío confirmado en ficha: ${formatearEurCorto(minOffice)} (punto de recogida).`;
+    } else {
+      envioDetalle = `Envío confirmado en ficha: ${formatearEurCorto(minAny)}.`;
+    }
+    return {
+      envioDisponible: envioDisponible ?? true,
+      envioEur: minAny,
+      envioDetalle,
+    };
+  }
+
+  // Respaldo DOM si no hubiera deliveryOptions en __NEXT_DATA__
+  if (/Env[ií]o\s+gratis/i.test(bodyText)) {
+    return {
+      envioDisponible: envioDisponible ?? true,
+      envioEur: 0,
+      envioDetalle: "Envío gratis confirmado en ficha.",
+    };
+  }
+  const domEnvioDesde = bodyText.match(
+    /Env[ií]o[^\n]{0,60}\n\s*desde\s+(\d+(?:[.,]\d{1,2})?)\s*€/i,
+  );
+  if (domEnvioDesde?.[1]) {
+    const parsed = parsearPrecioTexto(`${domEnvioDesde[1]} €`);
+    if (parsed !== null) {
+      return {
+        envioDisponible: envioDisponible ?? true,
+        envioEur: parsed,
+        envioDetalle: `Envío confirmado en ficha desde ${formatearEurCorto(parsed)}.`,
+      };
+    }
+  }
+
+  return { envioDisponible, envioEur: null, envioDetalle: null };
+}
+
+function limpiarNombreVendedorWallapop(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const sinBadge = raw
+    .replace(/(?:Perfil\s+verificado|Tienda\s+verificada|Wallapop\s+PRO)$/i, "")
+    .trim();
+  return limpiarTextoBreve(sinBadge, 110);
+}
+
+function extraerVendedorDomWallapop(bodyText: string): {
+  nombre: string | null;
+  esTiendaPro: boolean;
+  valoracion: number | null;
+  opiniones: number | null;
+} {
+  // 1) Formato con insignia explícita: "Enrique P.\nPerfil verificado\n4.7\n(54)"
+  //    o "MultisportTech S.\nTienda verificada\n4.9\n(2739)"
+  const conInsignia = bodyText.match(
+    /(?:^|\n)([^\n€]{2,60}?)\s*\n?\s*(Perfil\s+verificado|Tienda\s+verificada|Wallapop\s+PRO|Profesional)\s+(\d(?:[.,]\d)?)\s*\((\d+)\)/i,
+  );
+  if (conInsignia) {
+    const nombre = limpiarNombreVendedorWallapop(conInsignia[1]);
+    const insignia = conInsignia[2] ?? "";
+    const esTiendaPro = /Tienda|PRO|Profesional/i.test(insignia);
+    const score = Number(conInsignia[3].replace(",", "."));
+    const reviews = Number.parseInt(conInsignia[4], 10);
+    return {
+      nombre,
+      esTiendaPro,
+      valoracion: Number.isFinite(score) && score >= 0 && score <= 5 ? score : null,
+      opiniones: Number.isInteger(reviews) && reviews >= 0 ? reviews : null,
+    };
+  }
+
+  // 2) Formato sin insignia (p. ej. particular sin verificar): "Daniel S.\n4.9\n(228)"
+  const sinInsigniaRe = /(?:^|\n)([^\n€]{2,60})\n(\d(?:[.,]\d)?)\s*\n?\s*\((\d+)\)/g;
+  for (const m of bodyText.matchAll(sinInsigniaRe)) {
+    const candidato = limpiarNombreVendedorWallapop(m[1]);
+    if (
+      !candidato ||
+      !/\p{Letter}/u.test(candidato) ||
+      /^(?:Estado|Env[ií]o|Editado|Denunciar|Caracter[ií]sticas|Descripci[oó]n|Destacado|Reserva|Inicio\/)/i.test(
+        candidato,
+      ) ||
+      /\b(?:Klarna|plazos|TAE)\b/i.test(candidato)
+    ) {
+      continue;
+    }
+    const score = Number(m[2].replace(",", "."));
+    const reviews = Number.parseInt(m[3], 10);
+    if (Number.isFinite(score) && score >= 0 && score <= 5) {
+      return {
+        nombre: candidato,
+        esTiendaPro: false,
+        valoracion: score,
+        opiniones: Number.isInteger(reviews) && reviews >= 0 ? reviews : null,
+      };
+    }
+  }
+
+  return { nombre: null, esTiendaPro: false, valoracion: null, opiniones: null };
+}
+
+export interface ResultadoDetalleWallapop {
+  anuncio: Listing;
+  envioDetalle: string | null;
+}
+
+/**
+ * Extrae el detalle completo de un anuncio de Wallapop a partir de `#__NEXT_DATA__`
+ * (`item`, `itemSeller`, `itemDeliveryInfo`), `JSON-LD` y respaldo DOM.
+ * Función pura exportada para pruebas offline.
+ */
+export function extraerDetalleWallapopDeNextData(
   nextDataRaw: string | null,
   identificado: AnuncioIdentificado,
   dom: {
@@ -1403,10 +1620,12 @@ function extraerDetalleWallapopDeNextData(
     bodyText: string;
     imgs: string[];
     jsonLds: string[];
+    seller?: string;
   },
-): Listing | null {
+): ResultadoDetalleWallapop | null {
   let item: Record<string, unknown> | null = null;
-  let user: Record<string, unknown> | null = null;
+  let seller: Record<string, unknown> | null = null;
+  let deliveryInfo: Record<string, unknown> | null = null;
 
   if (nextDataRaw) {
     try {
@@ -1414,15 +1633,23 @@ function extraerDetalleWallapopDeNextData(
         props?: {
           pageProps?: {
             item?: Record<string, unknown>;
+            itemSeller?: Record<string, unknown>;
             user?: Record<string, unknown>;
+            seller?: Record<string, unknown>;
+            itemDeliveryInfo?: Record<string, unknown>;
           };
         };
       };
-      item = parsed?.props?.pageProps?.item ?? null;
-      user =
-        parsed?.props?.pageProps?.user ??
+      const pageProps = parsed?.props?.pageProps;
+      item = pageProps?.item ?? null;
+      seller =
+        pageProps?.itemSeller ??
+        pageProps?.user ??
+        pageProps?.seller ??
+        (item?.seller as Record<string, unknown> | undefined) ??
         (item?.user as Record<string, unknown> | undefined) ??
         null;
+      deliveryInfo = pageProps?.itemDeliveryInfo ?? null;
     } catch {
       item = null;
     }
@@ -1489,13 +1716,21 @@ function extraerDetalleWallapopDeNextData(
         ? parsearPrecioTexto(`${rawPrice} €`)
         : parsearPrecioTexto(dom.bodyText);
 
+  const conditionObj = item?.condition as { text?: unknown; iconText?: unknown } | undefined;
+  const estadoDeCondition =
+    typeof conditionObj?.text === "string"
+      ? conditionObj.text
+      : typeof conditionObj?.iconText === "string"
+        ? conditionObj.iconText
+        : null;
   const characteristics =
     typeof item?.characteristics === "string" ? item.characteristics : "";
   const estadoDeChars = characteristics.split("·")[0]?.trim() || null;
   const estadoDomMatch = dom.bodyText.match(
-    /Estado\s+(Sin abrir|Nuevo|Como nuevo|En buen estado|Bueno|En condiciones aceptables|Lo ha dado todo)/i,
+    /Estado\s+(Sin abrir|Nuevo|Como nuevo|En buen estado|Buen estado|Bueno|En condiciones aceptables|Lo ha dado todo)/i,
   );
   const estado =
+    limpiarTextoBreve(estadoDeCondition, 120) ??
     limpiarTextoBreve(estadoDeChars, 120) ??
     limpiarTextoBreve(estadoDomMatch?.[1], 120);
 
@@ -1524,57 +1759,106 @@ function extraerDetalleWallapopDeNextData(
     /SoldOut|OutOfStock/i.test(availability)
   ) {
     reservado = true;
-  } else if (/InStock/i.test(availability)) {
+  } else if (/InStock/i.test(availability) || flagsObj?.reserved === false) {
     reservado = false;
   }
 
-  const shippingObj = item?.shipping as
-    | { userAllowsShipping?: unknown; itemIsShippable?: unknown }
-    | undefined;
-  const envioDisponible =
-    typeof shippingObj?.userAllowsShipping === "boolean"
-      ? shippingObj.userAllowsShipping
-      : typeof shippingObj?.itemIsShippable === "boolean"
-        ? shippingObj.itemIsShippable
-        : null;
-
-  const userMicroName =
-    typeof user?.microName === "string"
-      ? user.microName
-      : typeof user?.name === "string"
-        ? user.name
-        : null;
-  const sellerRatingDom = dom.bodyText.match(
-    /([A-ZÁÉÍÓÚÑ][^\n]{1,40}?)\s+Perfil verificado\s+(\d(?:[.,]\d)?)\s*\((\d+)\)/,
+  const { envioDisponible, envioEur, envioDetalle } = extraerEnvioWallapop(
+    item,
+    deliveryInfo,
+    dom.bodyText,
   );
-  const vendedor =
-    limpiarTextoBreve(userMicroName, 120) ??
-    limpiarTextoBreve(sellerRatingDom?.[1], 120);
 
-  const rawScore =
-    typeof user?.rating === "number"
-      ? user.rating
-      : sellerRatingDom?.[2]
-        ? Number(sellerRatingDom[2].replace(",", "."))
-        : null;
-  const vendedorValoracion =
-    rawScore !== null && Number.isFinite(rawScore) && rawScore >= 0 && rawScore <= 5
-      ? Math.round(rawScore * 100) / 100
-      : null;
+  // Vendedor y reputación: primero pageProps.itemSeller (particulares + PRO/tienda),
+  // después JSON-LD y respaldo DOM (con o sin insignia "Perfil verificado" / "Tienda verificada").
+  const sellerStats = seller?.stats as
+    | {
+        ratingAverage?: unknown;
+        ratings?: { reviews?: unknown };
+        counters?: { reviews?: unknown };
+      }
+    | undefined;
+  const sellerNameJson =
+    typeof seller?.microName === "string"
+      ? seller.microName
+      : typeof seller?.micro_name === "string"
+        ? seller.micro_name
+        : typeof seller?.commercialName === "string"
+          ? seller.commercialName
+          : typeof seller?.commercial_name === "string"
+            ? seller.commercial_name
+            : typeof seller?.name === "string"
+              ? seller.name
+              : null;
+  const offersSeller = offers?.seller as { name?: unknown } | undefined;
+  const sellerNameLd =
+    typeof offersSeller?.name === "string" ? offersSeller.name : null;
+
+  const sellerDom = extraerVendedorDomWallapop(dom.bodyText);
+  const esTiendaPro =
+    (typeof seller?.sellerType === "string" &&
+      /^(?:shop|pro|professional)$/i.test(seller.sellerType)) ||
+    (typeof seller?.badgeType === "string" &&
+      /^(?:shop|pro)$/i.test(seller.badgeType)) ||
+    Boolean(seller?.extraInfoPro && typeof seller.extraInfoPro === "object") ||
+    sellerDom.esTiendaPro ||
+    Boolean(dom.seller && /Tienda\s+verificada|Wallapop\s+PRO/i.test(dom.seller));
+
+  const nombreVendedorBase =
+    limpiarNombreVendedorWallapop(sellerNameJson) ??
+    sellerDom.nombre ??
+    limpiarNombreVendedorWallapop(sellerNameLd) ??
+    limpiarNombreVendedorWallapop(dom.seller);
+
+  const vendedor =
+    nombreVendedorBase && esTiendaPro && !/\(PRO\)$/i.test(nombreVendedorBase)
+      ? `${nombreVendedorBase} (PRO)`.slice(0, 120)
+      : nombreVendedorBase;
 
   const rawReviews =
-    typeof user?.reviewsCount === "number"
-      ? user.reviewsCount
-      : sellerRatingDom?.[3]
-        ? Number.parseInt(sellerRatingDom[3], 10)
-        : null;
+    typeof sellerStats?.counters?.reviews === "number"
+      ? sellerStats.counters.reviews
+      : typeof seller?.reviewsCount === "number"
+        ? seller.reviewsCount
+        : sellerDom.opiniones;
   const vendedorOpiniones =
     rawReviews !== null && Number.isInteger(rawReviews) && rawReviews >= 0
       ? rawReviews
       : null;
 
+  let rawScore: number | null = null;
+  if (typeof sellerStats?.ratingAverage === "number") {
+    rawScore = sellerStats.ratingAverage;
+  } else if (typeof seller?.rating === "number") {
+    rawScore = seller.rating;
+  } else if (
+    typeof sellerStats?.ratings?.reviews === "number" &&
+    sellerStats.ratings.reviews > 5 &&
+    sellerStats.ratings.reviews <= 100
+  ) {
+    rawScore = sellerStats.ratings.reviews / 20;
+  } else if (sellerDom.valoracion !== null) {
+    rawScore = sellerDom.valoracion;
+  }
+  if (rawScore !== null && rawScore > 5 && rawScore <= 100) {
+    rawScore = rawScore / 20;
+  }
+  const vendedorValoracion =
+    rawScore !== null &&
+    Number.isFinite(rawScore) &&
+    rawScore >= 0 &&
+    rawScore <= 5 &&
+    !(rawScore === 0 && vendedorOpiniones === 0)
+      ? Math.round(rawScore * 100) / 100
+      : null;
+
   const fechaMatch = dom.bodyText.match(/Editado\s+([^\n]{3,40})/i);
-  const fechaPublicacion = limpiarTextoBreve(fechaMatch?.[1], 80);
+  const fechaModIso =
+    typeof item?.modifiedDate === "number" && Number.isFinite(item.modifiedDate)
+      ? new Date(item.modifiedDate).toISOString()
+      : null;
+  const fechaPublicacion =
+    limpiarTextoBreve(fechaMatch?.[1], 80) ?? fechaModIso;
 
   const nextImgs: string[] = [];
   if (Array.isArray(item?.images)) {
@@ -1595,26 +1879,29 @@ function extraerDetalleWallapopDeNextData(
   ).slice(0, 8);
 
   return {
-    mercado: "wallapop",
-    id: identificado.id,
-    url: identificado.url,
-    titulo,
-    precio_eur: precioEur,
-    envio_eur: null,
-    comisiones_eur: null,
-    envio_disponible: envioDisponible,
-    estado,
-    ubicacion,
-    fecha_publicacion: fechaPublicacion,
-    vendedor,
-    descripcion,
-    imagen_url: imagenes[0] ?? null,
-    imagenes,
-    reservado,
-    vendedor_valoracion: vendedorValoracion,
-    vendedor_opiniones: vendedorOpiniones,
-    garantia: null,
-    fuente_datos: "navegador",
+    anuncio: {
+      mercado: "wallapop",
+      id: identificado.id,
+      url: identificado.url,
+      titulo,
+      precio_eur: precioEur,
+      envio_eur: envioEur,
+      comisiones_eur: null,
+      envio_disponible: envioDisponible,
+      estado,
+      ubicacion,
+      fecha_publicacion: fechaPublicacion,
+      vendedor,
+      descripcion,
+      imagen_url: imagenes[0] ?? null,
+      imagenes,
+      reservado,
+      vendedor_valoracion: vendedorValoracion,
+      vendedor_opiniones: vendedorOpiniones,
+      garantia: null,
+      fuente_datos: "navegador",
+    },
+    envioDetalle,
   };
 }
 
@@ -1810,20 +2097,21 @@ export async function inspeccionarEnNavegador(
 
         // Rama dedicada Wallapop (__NEXT_DATA__ + JSON-LD + DOM)
         if (identificado.mercado === "wallapop") {
-          const wpAnuncio = extraerDetalleWallapopDeNextData(
+          const wpRes = extraerDetalleWallapopDeNextData(
             dom.nextData,
             identificado,
             dom,
           );
-          if (wpAnuncio) {
+          if (wpRes) {
             return {
               ok: true,
               estado: "ok",
-              anuncio: wpAnuncio,
+              anuncio: wpRes.anuncio,
               error: null,
               http_status: status,
               latencia_ms: Date.now() - inicio,
               modo_usado: modoReal,
+              envio_detalle: wpRes.envioDetalle,
             };
           }
         }

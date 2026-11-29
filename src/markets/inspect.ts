@@ -1,5 +1,6 @@
 import {
   buscarAnuncioEnSesion,
+  calcularCosteEfectivo,
   estimarCostePlataforma,
   InspectInputSchema,
   type EstimacionCostePlataforma,
@@ -320,6 +321,76 @@ export async function descargarImagenesSeguras(
   };
 }
 
+function formatearEurNota(valor: number): string {
+  return valor === 0
+    ? "gratis (0 €)"
+    : `${valor.toFixed(2).replace(".", ",")} €`;
+}
+
+/**
+ * Construye la estimación de coste de una ficha inspeccionada combinando la
+ * política de comisiones de la plataforma con los datos reales extraídos de la
+ * ficha (`envio_disponible`, `envio_eur`, `comisiones_eur` y desglose opcional).
+ */
+export function construirEstimacionInspeccion(
+  anuncio: Listing,
+  envioDetalle?: string | null,
+): EstimacionCostePlataforma | null {
+  if (anuncio.precio_eur === null) return null;
+
+  if (anuncio.envio_disponible === false) {
+    const recogida = estimarCostePlataforma(
+      anuncio.mercado,
+      anuncio.precio_eur,
+      "recogida",
+    );
+    return {
+      ...recogida,
+      nota: "El anuncio no admite envío (solo recogida en mano): 0 € de envío y 0 € de comisión.",
+    };
+  }
+
+  const base = estimarCostePlataforma(anuncio.mercado, anuncio.precio_eur, "envio");
+  const eff = calcularCosteEfectivo(
+    {
+      mercado: anuncio.mercado,
+      precio_eur: anuncio.precio_eur,
+      envio_eur: anuncio.envio_eur,
+      comisiones_eur: anuncio.comisiones_eur,
+    },
+    "envio",
+  );
+
+  let nota = base.nota;
+  if (envioDetalle) {
+    const sinPendiente = base.nota
+      .replace(/\s*El envío depende[^.]*\.$/i, "")
+      .trim();
+    nota = sinPendiente ? `${sinPendiente} ${envioDetalle}` : envioDetalle;
+  } else if (anuncio.envio_eur !== null && base.envio_eur === null) {
+    const sinPendiente = base.nota
+      .replace(/\s*(?:El envío|el envío|para pedidos < 50 € el envío)[^.]*\.$/i, "")
+      .trim();
+    const sufijo = `Envío confirmado en ficha: ${formatearEurNota(anuncio.envio_eur)}.`;
+    nota = sinPendiente ? `${sinPendiente} ${sufijo}` : sufijo;
+  }
+
+  return {
+    mercado: anuncio.mercado,
+    modalidad: "envio",
+    precio_eur: base.precio_eur,
+    envio_eur: eff.envio_eur,
+    envio_confirmado_eur: eff.envio_confirmado_eur,
+    envio_pendiente_confirmar: eff.envio_pendiente_confirmar,
+    comisiones_estimadas_eur: eff.comisiones_eur,
+    sobrecoste_plataforma_estimado_eur: eff.sobrecoste_plataforma_estimado_eur,
+    coste_articulo_mas_comision_eur: eff.coste_articulo_mas_comision_eur,
+    total_estimado_eur: eff.coste_estimado_eur,
+    estimado: eff.estimado,
+    nota,
+  };
+}
+
 /**
  * Inspecciona en profundidad un anuncio individual de cualquiera de los 5
  * mercados españoles:
@@ -358,6 +429,7 @@ export async function inspeccionarAnuncio(
   let estado: ResultadoInspeccionAnuncio["estado"] = "ok";
   let error: string | null = null;
   let modoNavegadorUsado: ModoNavegadorEfectivo | null = null;
+  let envioDetalle: string | null = null;
 
   if (def.soportaDirecto) {
     const res = await fetchHtmlConRitmo(identificado.url, def.dominios);
@@ -397,6 +469,7 @@ export async function inspeccionarAnuncio(
       anuncio = resNav.anuncio;
       error = resNav.error;
       modoNavegadorUsado = resNav.modo_usado;
+      envioDetalle = resNav.envio_detalle ?? null;
     }
   }
 
@@ -433,10 +506,7 @@ export async function inspeccionarAnuncio(
     };
   }
 
-  const estimacion_coste =
-    anuncio.precio_eur !== null
-      ? estimarCostePlataforma(anuncio.mercado, anuncio.precio_eur, "envio")
-      : null;
+  const estimacion_coste = construirEstimacionInspeccion(anuncio, envioDetalle);
 
   const senales_descripcion = extraerSenalesDescripcion(
     anuncio.descripcion,

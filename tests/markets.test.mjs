@@ -8,10 +8,12 @@ import * as markets from "../dist/markets/index.js";
 const {
   MAX_BYTES_POR_IMAGEN,
   MAX_BYTES_TOTAL_IMAGENES,
+  construirEstimacionInspeccion,
   descargarImagenesSeguras,
   detectarBloqueoNavegador,
   detectarNavegadorSistema,
   esPaginaVerificacion,
+  extraerDetalleWallapopDeNextData,
   extraerPrecioConservador,
   extraerSenalesDescripcion,
   identificarAnuncio,
@@ -359,6 +361,160 @@ describe("browser/system-browser & inspect image payload guard", () => {
     assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("límite por imagen")));
     assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("MIME")));
     assert.ok(res.imagenes_omitidas.some((o) => o.motivo.includes("límite total")));
+  });
+
+  it("extrae vendedor PRO/tienda, particular sin verificar y envio real desde __NEXT_DATA__ de Wallapop", () => {
+    const idenPro = {
+      mercado: "wallapop",
+      id: "1323278445",
+      url: "https://es.wallapop.com/item/12-botes-pelotas-padel-1323278445",
+    };
+    const nextPro = JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            title: { original: "12 Botes de Pelotas de Pádel Adidas Speed RX" },
+            description: { original: "Lote de 12 botes cerrados." },
+            price: { cash: { amount: 45 } },
+            condition: { text: "Sin abrir" },
+            location: { city: "El Prat de Llobregat" },
+            flags: { reserved: false, sold: false },
+            shipping: { isItemShippable: true, isShippingAllowedByUser: true },
+            images: [{ urls: { medium: "https://cdn.wallapop.com/images/test1.webp" } }],
+          },
+          itemSeller: {
+            microName: "MultisportTech   S.",
+            badgeType: "shop",
+            sellerType: "Shop",
+            extraInfoPro: { address: "Av. Clave 103" },
+            verified: true,
+            stats: {
+              ratings: { reviews: 98 },
+              counters: { reviews: 2739 },
+              ratingAverage: 4.9,
+            },
+          },
+          itemDeliveryInfo: {
+            shippingAllowed: true,
+            deliveryOptions: [
+              { carrier: "correos", cost: { amount: 3.99, currency: "EUR" }, method: "CARRIER_OFFICE", discountCost: null },
+              { carrier: "correos", cost: { amount: 4.99, currency: "EUR" }, method: "BUYER_ADDRESS", discountCost: null },
+            ],
+          },
+        },
+      },
+    });
+
+    const resPro = extraerDetalleWallapopDeNextData(nextPro, idenPro, {
+      h1: "12 Botes de Pelotas de Pádel Adidas Speed RX",
+      bodyText: "MultisportTech S.\nTienda verificada\n4.9\n(2739)\nEnvío a domicilio o a punto de recogida\ndesde 3,99 €",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resPro);
+    assert.doesNotThrow(() => ListingSchema.parse(resPro.anuncio));
+    assert.equal(resPro.anuncio.vendedor, "MultisportTech S. (PRO)");
+    assert.equal(resPro.anuncio.vendedor_valoracion, 4.9);
+    assert.equal(resPro.anuncio.vendedor_opiniones, 2739);
+    assert.equal(resPro.anuncio.envio_disponible, true);
+    assert.equal(resPro.anuncio.envio_eur, 3.99);
+    assert.equal(resPro.anuncio.estado, "Sin abrir");
+    assert.match(resPro.envioDetalle ?? "", /3,99 € \(punto de recogida\) · 4,99 € \(a domicilio\)/);
+
+    const estPro = construirEstimacionInspeccion(resPro.anuncio, resPro.envioDetalle);
+    assert.ok(estPro);
+    assert.equal(estPro.envio_eur, 3.99);
+    assert.equal(estPro.envio_confirmado_eur, 3.99);
+    assert.equal(estPro.envio_pendiente_confirmar, false);
+    assert.equal(estPro.comisiones_estimadas_eur, 3.6);
+    assert.equal(estPro.total_estimado_eur, 52.59);
+    assert.match(estPro.nota, /3,99 € \(punto de recogida\) · 4,99 € \(a domicilio\)/);
+
+    // Particular sin verificar + envio gratis por descuento
+    const nextPriv = JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            title: { original: "Bote de 30 Overgrips Wilson Pro" },
+            price: { cash: { amount: 20 } },
+            shipping: { isItemShippable: true, isShippingAllowedByUser: true },
+          },
+          itemSeller: {
+            microName: "Daniel S.",
+            sellerType: null,
+            verified: false,
+            stats: { counters: { reviews: 228 }, ratingAverage: 4.9 },
+          },
+          itemDeliveryInfo: {
+            shippingAllowed: true,
+            deliveryOptions: [
+              {
+                carrier: "correos",
+                cost: { amount: 2.59, currency: "EUR" },
+                discountCost: { amount: 0, currency: "EUR" },
+                method: "CARRIER_OFFICE",
+              },
+            ],
+          },
+        },
+      },
+    });
+    const resPriv = extraerDetalleWallapopDeNextData(nextPriv, idenPro, {
+      h1: "Bote de 30 Overgrips Wilson Pro",
+      bodyText: "Daniel S.\n4.9\n(228)",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resPriv);
+    assert.equal(resPriv.anuncio.vendedor, "Daniel S.");
+    assert.equal(resPriv.anuncio.vendedor_valoracion, 4.9);
+    assert.equal(resPriv.anuncio.vendedor_opiniones, 228);
+    assert.equal(resPriv.anuncio.envio_eur, 0);
+    assert.equal(resPriv.envioDetalle, "Envío gratis confirmado en ficha.");
+
+    // Solo recogida en mano (shippingAllowed: false)
+    const nextMano = JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            title: { original: "Mesa escritorio madera" },
+            price: { cash: { amount: 80 } },
+            shipping: { isItemShippable: false, isShippingAllowedByUser: false },
+          },
+          itemDeliveryInfo: { shippingAllowed: false, deliveryOptions: [] },
+        },
+      },
+    });
+    const resMano = extraerDetalleWallapopDeNextData(nextMano, idenPro, {
+      h1: "Mesa escritorio madera",
+      bodyText: "Solo recogida",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resMano);
+    assert.equal(resMano.anuncio.envio_disponible, false);
+    assert.equal(resMano.anuncio.envio_eur, null);
+    const estMano = construirEstimacionInspeccion(resMano.anuncio, resMano.envioDetalle);
+    assert.ok(estMano);
+    assert.equal(estMano.modalidad, "recogida");
+    assert.equal(estMano.envio_eur, 0);
+    assert.equal(estMano.envio_pendiente_confirmar, false);
+    assert.equal(estMano.comisiones_estimadas_eur, 0);
+    assert.equal(estMano.total_estimado_eur, 80);
+
+    // Respaldo DOM sin __NEXT_DATA__ (Tienda verificada + envio desde)
+    const resDom = extraerDetalleWallapopDeNextData(null, idenPro, {
+      h1: "Pack 60 Overgrips",
+      bodyText:
+        "37 €\n3 plazos de 12,33 € sin intereses (0% TAE) con Klarna\nPadelShopPro\nTienda verificada\n4.8\n(310)\nEnvío a domicilio o a punto de recogida\ndesde 2,59 €",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resDom);
+    assert.equal(resDom.anuncio.vendedor, "PadelShopPro (PRO)");
+    assert.equal(resDom.anuncio.vendedor_valoracion, 4.8);
+    assert.equal(resDom.anuncio.vendedor_opiniones, 310);
+    assert.equal(resDom.anuncio.envio_eur, 2.59);
   });
 });
 

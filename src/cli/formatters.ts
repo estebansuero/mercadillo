@@ -432,10 +432,25 @@ export function formatearInspeccion(
 
   const a = resultado.anuncio;
   const est = resultado.estimacion_coste;
+  const envioTexto =
+    a.envio_disponible === false
+      ? "no disponible (solo recogida)"
+      : formatearEnvioHonesto(
+          a.envio_eur ?? est?.envio_confirmado_eur ?? null,
+          (a.envio_eur ?? est?.envio_confirmado_eur ?? null) === null,
+        );
+  const comisionTexto =
+    a.comisiones_eur !== null
+      ? formatearEuros(a.comisiones_eur)
+      : est?.comisiones_estimadas_eur !== null && est?.comisiones_estimadas_eur !== undefined
+        ? est.estimado && est.comisiones_estimadas_eur > 0
+          ? `~${formatearEuros(est.comisiones_estimadas_eur)}`
+          : formatearEuros(est.comisiones_estimadas_eur)
+        : "—";
   const lineas: string[] = [
     `### Ficha de anuncio (${a.mercado}): ${a.titulo}${resultado.detalle_parcial ? " *(datos de búsqueda)*" : ""}`,
     `- URL: ${a.url}${resultado.modo_navegador_usado ? ` · Modo navegador: ${resultado.modo_navegador_usado}` : ""}`,
-    `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${formatearEnvioHonesto(a.envio_eur ?? est?.envio_confirmado_eur ?? null, (a.envio_eur ?? est?.envio_confirmado_eur ?? null) === null)}** · Comisión: **${a.comisiones_eur !== null ? formatearEuros(a.comisiones_eur) : est?.comisiones_estimadas_eur !== null && est?.comisiones_estimadas_eur !== undefined ? `~${formatearEuros(est.comisiones_estimadas_eur)}` : "—"}**`,
+    `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${envioTexto}** · Comisión: **${comisionTexto}**`,
   ];
   if (resultado.detalle_parcial) {
     lineas.push(
