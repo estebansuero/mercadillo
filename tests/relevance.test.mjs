@@ -619,3 +619,35 @@ describe("origen: solo lo que dice la ubicación", () => {
     assert.equal(deducirOrigen({ mercado: "ebay", ubicacion: "Francia" }).origen, "ue");
   });
 });
+
+describe("mediana: el stock de una misma cadena cuenta una vez", () => {
+  it("agrupa las unidades idénticas de Cash Converters y da también la mediana sin agrupar", () => {
+    const cc = (id, precio) =>
+      ListingSchema.parse({
+        mercado: "cashconverters",
+        id,
+        url: `https://www.cashconverters.es/es/es/segunda-mano/${id}.html`,
+        titulo: "nintendo switch oled",
+        precio_eur: precio,
+      });
+    const lista = [
+      ...Array.from({ length: 8 }, (_, i) => cc(`CC${i}`, 196.95)),
+      anuncio("1", "Nintendo Switch OLED", 180),
+      anuncio("2", "Nintendo Switch OLED", 200),
+      anuncio("3", "Nintendo Switch OLED", 210),
+      anuncio("4", "Nintendo Switch OLED", 220),
+      // Mismo título y precio en Wallapop: personas distintas, no se agrupan.
+      anuncio("5", "Nintendo Switch OLED", 230),
+      anuncio("6", "Nintendo Switch OLED", 230),
+    ];
+    const a = analizarMercado(lista, { producto: "Nintendo Switch OLED" });
+    const e = a.estadisticas;
+    assert.equal(e.muestra_valida, 7, "8 unidades de la cadena = 1 oferta; las 2 de Wallapop a 230 € cuentan");
+    assert.equal(e.muestra_sin_agrupar, 14);
+    assert.equal(e.anuncios_agrupados, 7);
+    assert.equal(e.mediana_eur, 210);
+    assert.equal(e.mediana_sin_agrupar_eur, 196.95, "sin agrupar, la tarifa de la cadena fija la mediana");
+    assert.ok(e.avisos.some((t) => t.includes("Cash Converters es una cadena")));
+    assert.equal(a.anuncios.filter((x) => x.mercado === "cashconverters").length, 8, "todas las unidades se siguen listando");
+  });
+});

@@ -314,6 +314,12 @@ export interface EstadisticasMercado {
   p75_eur: number | null;
   max_eur: number | null;
   media_eur: number | null;
+  /** Anuncios válidos antes de agrupar las unidades idénticas de Cash Converters. */
+  muestra_sin_agrupar: number;
+  /** Unidades de Cash Converters (mismo título y precio) que cuentan como una sola oferta. */
+  anuncios_agrupados: number;
+  mediana_sin_agrupar_eur: number | null;
+  p25_sin_agrupar_eur: number | null;
   /** Mediana por generación cuando la muestra mezcla varias (p. ej. Kindle 10ª/11ª). */
   generaciones: GrupoGeneracion[];
   avisos: string[];
@@ -555,7 +561,25 @@ export function analizarMercado(
   const soloAlta = candidatosBase.filter((e) => e.relevancia === "alta");
   const baseMediana: "alta" | "alta+dudosa" =
     soloAlta.length >= 4 ? "alta" : "alta+dudosa";
-  const base = baseMediana === "alta" ? soloAlta : candidatosBase;
+  const baseSinAgrupar = baseMediana === "alta" ? soloAlta : candidatosBase;
+
+  // El stock de un mismo vendedor cuenta una vez en la referencia de precio. Solo se
+  // agrupa donde el vendedor es seguro: Cash Converters es una cadena con tarifa fija y
+  // publica cada unidad de cada tienda (155 «nintendo switch oled» a 2 precios fijaban la
+  // mediana). En Wallapop o Vinted no se agrupa: el mismo título y precio suelen ser
+  // personas distintas, y en eBay no viene el nombre del vendedor.
+  const vistosCadena = new Set<string>();
+  const base = baseSinAgrupar.filter((e) => {
+    if (e.anuncio.mercado !== "cashconverters") return true;
+    const clave = `${normalizarTexto(e.anuncio.titulo)}|${e.anuncio.precio_eur}`;
+    if (vistosCadena.has(clave)) return false;
+    vistosCadena.add(clave);
+    return true;
+  });
+  const anunciosAgrupados = baseSinAgrupar.length - base.length;
+  const preciosSinAgrupar = baseSinAgrupar
+    .map((e) => e.anuncio.precio_eur as number)
+    .sort((a, b) => a - b);
 
   const preciosValidos = base
     .map((e) => e.anuncio.precio_eur as number)
@@ -617,9 +641,16 @@ export function analizarMercado(
     ]),
   );
   const repeticionesPrecio = new Map<number, number>();
-  for (const p of preciosValidos) repeticionesPrecio.set(p, (repeticionesPrecio.get(p) ?? 0) + 1);
+  for (const p of preciosSinAgrupar) repeticionesPrecio.set(p, (repeticionesPrecio.get(p) ?? 0) + 1);
 
   const avisos: string[] = [];
+  const medianaSinAgrupar =
+    preciosSinAgrupar.length > 0 ? mediana(preciosSinAgrupar) : null;
+  if (anunciosAgrupados > 0) {
+    avisos.push(
+      `Cash Converters es una cadena con tarifa fija: sus unidades con el mismo título y precio cuentan como una sola oferta en la mediana (${anunciosAgrupados} anuncios agrupados). Mediana ${medianaGlobal} € con ${muestraValida} ofertas; sin agrupar sería ${medianaSinAgrupar} € con ${preciosSinAgrupar.length} anuncios. Todas las unidades siguen en el índice y se pueden comprar.`,
+    );
+  }
   if (generaciones.length > 0) {
     avisos.push(
       `La muestra mezcla generaciones (${generaciones.map((g) => `${g.generacion}ª: ${g.muestra}`).join(", ")}); cada anuncio con generación declarada se compara con la mediana de su generación. Concreta la generación con el usuario o filtra con \`incluir\`.`,
@@ -766,6 +797,11 @@ export function analizarMercado(
       p75_eur: p75,
       max_eur: max,
       media_eur: media,
+      muestra_sin_agrupar: preciosSinAgrupar.length,
+      anuncios_agrupados: anunciosAgrupados,
+      mediana_sin_agrupar_eur: medianaSinAgrupar,
+      p25_sin_agrupar_eur:
+        preciosSinAgrupar.length > 0 ? calcularPercentil(preciosSinAgrupar, 0.25) : null,
       generaciones,
       avisos,
     },

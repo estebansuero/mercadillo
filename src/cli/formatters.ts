@@ -100,7 +100,7 @@ function resumenEstadisticasLinea(analisis: AnalisisMercado): string {
   }
   const partes = [
     `Muestra válida: ${e.muestra_valida}/${e.total_anuncios}`,
-    `Mediana: ${formatearEuros(e.mediana_eur)}`,
+    `Mediana: ${formatearEuros(e.mediana_eur)}${e.anuncios_agrupados > 0 ? ` (sin agrupar Cash Converters: ${formatearEuros(e.mediana_sin_agrupar_eur)})` : ""}`,
     `P25: ${formatearEuros(e.p25_eur)}`,
     `Mín: ${formatearEuros(e.min_eur)}`,
     `Máx: ${formatearEuros(e.max_eur)}`,

@@ -125,7 +125,7 @@ Todas devuelven Markdown compacto en `content[0].text` y el objeto estructurado 
 
 ### Posición de precio en `analizar_mercado` (sin veredicto)
 
-La mediana se calcula solo con anuncios relevantes (`alta`; `alta+dudosa` si hay menos de 4) y, cuando hay varias generaciones declaradas, con la de la generación del anuncio. Mercadillo **no etiqueta** los anuncios como chollo, caro o sospechoso: ese veredicto es tuyo, porque el precio por sí solo no dice nada del estado (en la búsqueda, Wallapop no da ni el estado y casi ningún mercado da la descripción).
+La mediana se calcula solo con anuncios relevantes (`alta`; `alta+dudosa` si hay menos de 4) y, cuando hay varias generaciones declaradas, con la de la generación del anuncio. Las unidades de **Cash Converters** con el mismo título y precio cuentan como una sola oferta (es una cadena con tarifa fija y publica cada unidad de cada tienda: en una búsqueda real, 155 «nintendo switch oled» a 2 precios fijaban la mediana); `mediana_sin_agrupar_eur`, `p25_sin_agrupar_eur` y `anuncios_agrupados` dan la versión sin agrupar. En otros mercados no se agrupa nada: en Wallapop o Vinted el mismo título y precio suelen ser personas distintas, y eBay no da el nombre del vendedor (si ves lotes de un revendedor, como títulos con un código interno y precios en ,95, júzgalo tú). Mercadillo **no etiqueta** los anuncios como chollo, caro o sospechoso: ese veredicto es tuyo, porque el precio por sí solo no dice nada del estado (en la búsqueda, Wallapop no da ni el estado y casi ningún mercado da la descripción).
 
 | Campo | Qué es |
 | --- | --- |
