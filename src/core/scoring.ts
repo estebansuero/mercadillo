@@ -329,7 +329,7 @@ export interface AnalisisMercado {
   anuncios: AnuncioAnalizado[];
   /** Hasta 10 anuncios ocultos por relevancia baja, para que el agente compruebe el filtro. */
   muestra_no_relevantes: ResumenRevision[];
-  /** Comparativa por plataforma (solo anuncios relevantes, sin ruido). */
+  /** Comparativa por plataforma (anuncios relevantes; sin los posibles accesorios si `excluir_ruido`). */
   resumen_por_mercado: ResumenMercado[];
 }
 
@@ -577,9 +577,15 @@ export function analizarMercado(
     if (e.aceptado) conteoRelevancia.aceptados_por_agente += 1;
   }
 
-  // Base de la mediana: precio limpio, sin ruido, solo relevancia alta (o alta+dudosa si hay pocos).
+  // Base de la mediana: precio limpio, solo relevancia alta (o alta+dudosa si hay pocos).
+  // El detector de accesorios es solo una pista (+r): no saca anuncios de la mediana
+  // salvo que el agente lo pida con `excluir_ruido` (en las pruebas reales marcaba como
+  // accesorio «Cuerpo Sony A7 III» o «Switch OLED + estuche + juegos»).
   const candidatosBase = evaluados.filter(
-    (e) => !e.ruido.es_ruido && e.anuncio.precio_eur !== null && e.relevancia !== "baja",
+    (e) =>
+      (!excluirRuido || !e.ruido.es_ruido) &&
+      e.anuncio.precio_eur !== null &&
+      e.relevancia !== "baja",
   );
   const soloAlta = candidatosBase.filter((e) => e.relevancia === "alta");
   const baseMediana: "alta" | "alta+dudosa" =
@@ -806,7 +812,7 @@ export function analizarMercado(
 
 function resumirPorMercado(anuncios: AnuncioAnalizado[]): ResumenMercado[] {
   const porMercado = new Map<Listing["mercado"], AnuncioAnalizado[]>();
-  for (const a of anuncios.filter((x) => x.relevancia !== "baja" && !x.posible_ruido)) {
+  for (const a of anuncios.filter((x) => x.relevancia !== "baja")) {
     const lista = porMercado.get(a.mercado) ?? [];
     lista.push(a);
     porMercado.set(a.mercado, lista);

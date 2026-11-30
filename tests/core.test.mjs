@@ -264,7 +264,13 @@ describe("core/scoring v2", () => {
       presupuesto_eur: 100,
       precio_nuevo_eur: 169,
       modalidad: "envio",
+      excluir_ruido: true,
     });
+
+    // Sin excluir_ruido, la funda marcada como posible accesorio cuenta: lo decide el agente.
+    const conPista = analizarMercado(listings, { producto: "Kindle Paperwhite" });
+    assert.equal(conPista.estadisticas.muestra_valida, 8);
+    assert.equal(conPista.anuncios.find((a) => a.id === "8").posible_ruido, true);
 
     assert.equal(res.estadisticas.muestra_valida, 7);
     assert.equal(res.estadisticas.mediana_eur, 100);

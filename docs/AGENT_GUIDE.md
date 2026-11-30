@@ -27,7 +27,7 @@ Antes de ejecutar `buscar_anuncios` o `preparar_busqueda`:
   - Señala defectos/piezas (`caja vacia`/`solo caja`, `roto`/`rota`/`rotos`/`rotas`, `para piezas`/`despiece`, `repuesto`/`repuestos`, `averiado`/`averiada`, `no enciende`, `no funciona`, `defectuoso`/`defectuosa`).
   - Señala accesorios sueltos (`funda`/`fundas`, `carcasa`/`carcasas`, `cristal templado`, `protector`/`protectores`, `cargador`/`cargadores`, `cable`/`cables`, `manual`/`manuales`), **excepto** si van incluidos con el producto tanto en prefijo (`"Kindle con funda"`, `"Switch + cargador"`) como en sufijo (`"funda incluida"`, `"cargador incluido"`, `"de regalo"`, `"puesto/puesta"`, `"extra"`).
   - Si el propio `producto` pedido contiene una variante de esa familia (p. ej. `"funda kindle"`), toda la familia queda exenta automáticamente.
-  - Los anuncios marcados como `posible_ruido` **no alteran** la mediana ni el P25 aunque `excluir_ruido` sea `false`.
+  - `posible_ruido` es **solo una pista** de una lista de palabras: los anuncios marcados (`+r` en el índice) **cuentan** en la mediana salvo que los descartes tú (`descartar_ids`, `variantes_excluidas`) o pidas `excluir_ruido: true`. La lista se equivoca en ambos sentidos: marca «Cuerpo Sony A7 III» o «Switch OLED + estuche + juegos» y no reconoce «Acessórios…» en portugués.
 
 ### Paso 2b. Profundidad automática, idiomas y filtro de relevancia en 2 capas
 
