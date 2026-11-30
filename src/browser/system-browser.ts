@@ -555,7 +555,7 @@ export async function conNavegadorSistema<T>(
   try {
     return await fn(browser, modoReal);
   } finally {
-    await browser.close().catch(() => {});
+    await cerrarNavegadorOrdenado(browser);
     if (proceso && proceso.exitCode === null) {
       await new Promise((r) => setTimeout(r, 300));
       if (proceso.exitCode === null) proceso.kill();
@@ -566,6 +566,27 @@ export async function conNavegadorSistema<T>(
       // Ignora bloqueos transitorios de ficheros en Windows al cerrar Chrome
     }
   }
+}
+
+/**
+ * Cierra el navegador pidiéndoselo por CDP y esperando a que el proceso salga.
+ * `browser.close()` de Puppeteer, en Windows, lanza `taskkill` sobre un Chrome que
+ * ya se está cerrando y ese comando imprime «ERROR: el proceso con PID … no se pudo
+ * terminar» en la consola (inofensivo, pero los agentes lo leen como un fallo grave).
+ */
+async function cerrarNavegadorOrdenado(browser: Browser): Promise<void> {
+  const proc = browser.process();
+  if (proc && proc.exitCode === null) {
+    const salida = new Promise<void>((r) => proc.once("exit", () => r()));
+    try {
+      const sesion = await browser.target().createCDPSession();
+      await sesion.send("Browser.close").catch(() => {});
+    } catch {
+      // Si no hay sesión CDP, browser.close() hará el cierre normal.
+    }
+    await Promise.race([salida, new Promise((r) => setTimeout(r, 3_000))]);
+  }
+  await browser.close().catch(() => {});
 }
 
 async function prepararPagina(
