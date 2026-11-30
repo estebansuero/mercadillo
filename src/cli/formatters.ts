@@ -139,14 +139,6 @@ export function formatearComparativa(analisis: AnalisisMercado): string[] {
           .join(" | "),
     );
   }
-  if (analisis.alternativas.length > 0) {
-    lineas.push("", "**Alternativas para comparar:**");
-    for (const alt of analisis.alternativas) {
-      lineas.push(
-        `- ${alt.descripcion}: [${truncar(alt.titulo, 60)}](${alt.url}) · ${alt.mercado} · ${formatearEuros(alt.precio_eur)}${alt.coste_referencia_eur !== null && alt.coste_referencia_eur !== alt.precio_eur ? ` (~${formatearEuros(alt.coste_referencia_eur)} con comisión)` : ""}${alt.notas.length ? ` — ${alt.notas.join(" · ")}` : ""}`,
-      );
-    }
-  }
   return lineas;
 }
 

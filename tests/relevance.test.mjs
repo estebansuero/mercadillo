@@ -152,7 +152,7 @@ describe("analizarMercado con relevancia, generación y origen", () => {
     assert.ok(rev.instrucciones.includes("aceptar_ids"));
   });
 
-  it("resume por mercado y destaca alternativas por criterio, no solo la más barata", () => {
+  it("resume por mercado y deja en el índice garantía y origen para que el agente elija", () => {
     const lista = [
       ListingSchema.parse({ mercado: "ebay", id: "1", url: "https://www.ebay.es/itm/100000001", titulo: "Roland TR-8S", precio_eur: 450, ubicacion: "Japón" }),
       anuncio("2", "Roland TR-8S", 500),
@@ -161,14 +161,11 @@ describe("analizarMercado con relevancia, generación y origen", () => {
       anuncio("5", "Roland TR-8 Rhythm Performer", 300),
     ];
     const a = analizarMercado(lista, { producto: "Roland TR-8S" });
-    const criterios = a.alternativas.map((x) => x.criterio);
-    assert.equal(a.alternativas[0].criterio, "mas_barato");
-    assert.equal(a.alternativas[0].clave, "ebay:1");
-    assert.ok(a.alternativas[0].notas.some((n) => n.includes("fuera de la UE")));
-    assert.equal(a.alternativas.find((x) => x.criterio === "mas_barato_en_espana").clave, "wallapop:2");
-    assert.equal(a.alternativas.find((x) => x.criterio === "con_garantia").clave, "cashconverters:CC1");
-    assert.ok(criterios.includes("vendedor_mejor_valorado"));
-    assert.ok(!a.alternativas.some((x) => x.clave === "wallapop:5"), "nunca propone otro modelo");
+    assert.equal(a.alternativas, undefined, "sin finalistas precalculados: elige el agente");
+    const indice = construirIndiceLote(lista, (x) => `${x.mercado}:${x.id}`, { consultas: ["Roland TR-8S"] });
+    assert.ok(indice.lineas.some((l) => l.startsWith("ebay:1 | 450 | A+fueraUE |")));
+    assert.ok(indice.lineas.some((l) => l.startsWith("cashconverters:CC1 | 560 | A+g |")));
+    assert.ok(indice.lineas.some((l) => l.startsWith("wallapop:5 | 300 | B |")));
     const wallapop = a.resumen_por_mercado.find((m) => m.mercado === "wallapop");
     assert.equal(wallapop.anuncios, 2);
     assert.equal(wallapop.min_eur, 500);

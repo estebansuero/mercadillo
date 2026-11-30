@@ -331,8 +331,6 @@ export interface AnalisisMercado {
   muestra_no_relevantes: ResumenRevision[];
   /** Comparativa por plataforma (solo anuncios relevantes, sin ruido). */
   resumen_por_mercado: ResumenMercado[];
-  /** Alternativas que conviene enseñar al usuario según distintos criterios. */
-  alternativas: AlternativaDestacada[];
 }
 
 export interface ResumenMercado {
@@ -342,23 +340,6 @@ export interface ResumenMercado {
   mediana_eur: number | null;
   con_envio_confirmado: number;
   fuera_de_espana: number;
-}
-
-export interface AlternativaDestacada {
-  criterio:
-    | "mas_barato"
-    | "mas_barato_en_espana"
-    | "con_garantia"
-    | "vendedor_mejor_valorado"
-    | "mejor_estado";
-  descripcion: string;
-  clave: string;
-  mercado: Listing["mercado"];
-  titulo: string;
-  precio_eur: number | null;
-  coste_referencia_eur: number | null;
-  url: string;
-  notas: string[];
 }
 
 export interface ResumenRevision {
@@ -820,24 +801,7 @@ export function analizarMercado(
     anuncios: resultados,
     muestra_no_relevantes: muestraNoRelevantes,
     resumen_por_mercado: resumirPorMercado(resultados),
-    alternativas: destacarAlternativas(resultados),
   };
-}
-
-function costeReferencia(a: AnuncioAnalizado): number | null {
-  return a.coste_estimado_eur ?? a.coste_articulo_mas_comision_eur ?? a.precio_eur;
-}
-
-function comparablesValidos(anuncios: AnuncioAnalizado[]): AnuncioAnalizado[] {
-  return anuncios.filter(
-    (a) =>
-      a.relevancia !== "baja" &&
-      !a.posible_ruido &&
-      a.precio_eur !== null &&
-      a.reservado !== true &&
-      // Un precio < 45 % de la mediana necesita explicación antes de proponerse.
-      (a.desviacion_pct === null || a.desviacion_pct >= DESVIACION_MUY_BAJA_PCT),
-  );
 }
 
 function resumirPorMercado(anuncios: AnuncioAnalizado[]): ResumenMercado[] {
@@ -865,88 +829,6 @@ function resumirPorMercado(anuncios: AnuncioAnalizado[]): ResumenMercado[] {
       };
     })
     .sort((x, y) => y.anuncios - x.anuncios);
-}
-
-const ESTADOS_TOP = /nuevo|precintad|a estrenar|como nuevo|sin estrenar|neuf|nuovo|new|mint|excelente|impecable/i;
-
-/**
- * Alternativas para comparar según distintos criterios (no solo el precio): la más
- * barata, la más barata sin aduanas/envío internacional, con garantía de tienda,
- * con vendedor mejor valorado y en mejor estado declarado.
- */
-function destacarAlternativas(anuncios: AnuncioAnalizado[]): AlternativaDestacada[] {
-  const validos = comparablesValidos(anuncios).sort(
-    (a, b) => (costeReferencia(a) ?? Infinity) - (costeReferencia(b) ?? Infinity),
-  );
-  if (validos.length === 0) return [];
-  const usados = new Set<string>();
-  const salida: AlternativaDestacada[] = [];
-  const notasDe = (a: AnuncioAnalizado): string[] => {
-    const notas: string[] = [];
-    if (a.estado) notas.push(`estado: ${a.estado}`);
-    if (a.garantia) notas.push(a.garantia);
-    if (a.vendedor_valoracion !== null) {
-      notas.push(
-        `vendedor ${a.vendedor_valoracion.toFixed(1)}★${a.vendedor_opiniones !== null ? ` (${a.vendedor_opiniones})` : ""}`,
-      );
-    }
-    if (a.envio_confirmado_eur !== null) notas.push(`envío ${a.envio_confirmado_eur} € confirmado`);
-    else if (a.envio_pendiente_confirmar) notas.push("envío por confirmar");
-    if (a.alerta_origen) notas.push(a.alerta_origen);
-    if (a.relevancia === "dudosa") notas.push("relevancia dudosa: confirma que es el modelo pedido");
-    return notas;
-  };
-  const anadir = (
-    criterio: AlternativaDestacada["criterio"],
-    descripcion: string,
-    a: AnuncioAnalizado | undefined,
-  ) => {
-    if (!a) return;
-    const clave = claveSesion(a);
-    if (usados.has(clave) && criterio !== "mas_barato") {
-      // Mismo anuncio que otro criterio: lo indicamos sin duplicar la tarjeta.
-      const previo = salida.find((s) => s.clave === clave);
-      previo?.notas.push(`también: ${descripcion.toLowerCase()}`);
-      return;
-    }
-    usados.add(clave);
-    salida.push({
-      criterio,
-      descripcion,
-      clave,
-      mercado: a.mercado,
-      titulo: a.titulo,
-      precio_eur: a.precio_eur,
-      coste_referencia_eur: costeReferencia(a),
-      url: a.url,
-      notas: notasDe(a),
-    });
-  };
-
-  anadir("mas_barato", "Más barato (precio + comisión orientativa)", validos[0]);
-  anadir(
-    "mas_barato_en_espana",
-    "Más barato desde España peninsular/Baleares (sin aduanas ni envío internacional)",
-    validos.find((a) => a.origen === "es"),
-  );
-  anadir(
-    "con_garantia",
-    "Con garantía de tienda",
-    validos.find((a) => a.garantia !== null || a.mercado === "cashconverters"),
-  );
-  anadir(
-    "vendedor_mejor_valorado",
-    "Vendedor mejor valorado (≥ 4,8★ y ≥ 10 opiniones), el más barato entre ellos",
-    validos.find(
-      (a) => (a.vendedor_valoracion ?? 0) >= 4.8 && (a.vendedor_opiniones ?? 0) >= 10,
-    ),
-  );
-  anadir(
-    "mejor_estado",
-    "Mejor estado declarado (nuevo / como nuevo), el más barato entre ellos",
-    validos.find((a) => ESTADOS_TOP.test(`${a.estado ?? ""} ${a.titulo}`)),
-  );
-  return salida;
 }
 
 export interface RevisionAgente {

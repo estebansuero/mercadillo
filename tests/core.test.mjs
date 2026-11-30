@@ -246,7 +246,7 @@ describe("core/scoring v2", () => {
     assert.equal(s1.desviacion_pct, -70);
     assert.equal(s1.etiqueta, undefined, "ya no hay etiqueta de precio");
 
-    // Muestra >= 4: un precio < 45 % de la mediana no entra en alternativas
+    // Muestra >= 4: un precio < 45 % de la mediana se marca para verificar
     const listings = [
       makeListing({ id: "1", titulo: "Kindle Paperwhite 11gen", precio_eur: 30, garantia: "3 años" }),
       makeListing({ id: "2", titulo: "Kindle Paperwhite 11gen", precio_eur: 75 }),
@@ -273,7 +273,7 @@ describe("core/scoring v2", () => {
     const byId = new Map(res.anuncios.map((a) => [a.id, a]));
     assert.equal(byId.get("1").desviacion_pct, -70);
     assert.equal(byId.get("1").percentil_precio, 0);
-    assert.ok(res.alternativas.every((a) => !a.clave.endsWith(":1")), "un -70 % no se propone sin inspeccionar");
+    assert.equal(res.alternativas, undefined, "sin finalistas precalculados");
     assert.equal(byId.get("1").garantia, "3 años");
     assert.equal(byId.get("1").imagen_url, "https://cdn.wallapop.com/images/sample.jpg");
     assert.equal(byId.get("1").vendedor_valoracion, 4.9);

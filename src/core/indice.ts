@@ -8,7 +8,7 @@
  */
 
 import type { Listing, Mercado } from "./schema.js";
-import { evaluarAnuncio, type AnalizarMercadoOpciones } from "./scoring.js";
+import { deducirOrigen, evaluarAnuncio, type AnalizarMercadoOpciones } from "./scoring.js";
 import { referenciasDeLotes, type LoteSesion } from "./session.js";
 import type { NivelRelevancia } from "./relevance.js";
 
@@ -90,7 +90,14 @@ export function construirIndiceLote(
   for (const anuncio of anuncios) {
     const ev = evaluarAnuncio(anuncio, opts);
     por_nivel[ev.relevancia] += 1;
-    const marcas = `${LETRA_NIVEL[ev.relevancia]}${ev.aceptado ? "+ok" : ""}${ev.ruido.es_ruido ? "+r" : ""}`;
+    const origen = deducirOrigen(anuncio).origen;
+    const marcas = [
+      LETRA_NIVEL[ev.relevancia],
+      ev.aceptado ? "+ok" : "",
+      ev.ruido.es_ruido ? "+r" : "",
+      anuncio.garantia || anuncio.mercado === "cashconverters" ? "+g" : "",
+      origen === "fuera_ue" ? "+fueraUE" : origen === "ue" ? "+ue" : origen === "es_canarias" ? "+can" : "",
+    ].join("");
     const titulo = limpiarTitulo(anuncio.titulo);
     const estado = estadoCorto(anuncio.estado);
     const clave = [anuncio.mercado, anuncio.precio_eur, marcas, estado, titulo.toLowerCase()].join("\u0000");
@@ -138,7 +145,7 @@ export function construirIndiceLote(
 
   return {
     leyenda:
-      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | título. Varias refs = anuncios idénticos. Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
+      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto según una lista de palabras: confírmalo, +g garantía de tienda, +ue envío desde otro país UE, +fueraUE envío desde fuera de la UE con IVA/aduana, +can Canarias/Ceuta/Melilla) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | título. Varias refs = anuncios idénticos. Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
     total_anuncios: anuncios.length,
     por_nivel,
     lineas,
