@@ -2,8 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  CriteriosRelevanciaSchema,
   FilterInputSchema,
   ListingSchema,
+  type CriteriosRelevancia,
   type FilterInput,
   type Listing,
   type ListingInput,
@@ -11,7 +13,11 @@ import {
   type SearchQuery,
 } from "./schema.js";
 import { deducirOrigen, evaluarAnuncio, normalizarTexto } from "./scoring.js";
-import { rangoRelevancia, type NivelRelevancia } from "./relevance.js";
+import {
+  rangoRelevancia,
+  type ConsultaRelevancia,
+  type NivelRelevancia,
+} from "./relevance.js";
 
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
 export const MAX_LOTES_SESION = 20;
@@ -470,17 +476,26 @@ export function obtenerAceptados(): ReadonlySet<string> {
  * Consultas equivalentes de uno o varios lotes (producto + consultas alternativas
  * en otros idiomas) para el filtro de relevancia.
  */
-export function consultasDeLotes(lotes: LoteSesion[]): string[] {
-  const out = new Set<string>();
+export function consultasDeLotes(lotes: LoteSesion[]): ConsultaRelevancia[] {
+  const textos = new Set<string>();
+  const criterios: CriteriosRelevancia[] = [];
   for (const lote of lotes) {
-    if (lote.producto) out.add(lote.producto);
-    const alt = (lote.consulta as { consultas_alternativas?: unknown } | undefined)
-      ?.consultas_alternativas;
+    const consulta = lote.consulta as
+      | { consultas_alternativas?: unknown; criterios_relevancia?: unknown }
+      | undefined;
+    // Si el agente fijó criterios para el lote, sustituyen a su texto.
+    const crit = CriteriosRelevanciaSchema.safeParse(consulta?.criterios_relevancia);
+    if (consulta?.criterios_relevancia !== undefined && crit.success) {
+      criterios.push(crit.data);
+      continue;
+    }
+    if (lote.producto) textos.add(lote.producto);
+    const alt = consulta?.consultas_alternativas;
     if (Array.isArray(alt)) {
-      for (const c of alt) if (typeof c === "string" && c.trim()) out.add(c.trim());
+      for (const c of alt) if (typeof c === "string" && c.trim()) textos.add(c.trim());
     }
   }
-  return Array.from(out);
+  return [...textos, ...criterios];
 }
 
 export function limpiarSesion(): { eliminados: number; ruta_sesion: string } {
@@ -503,7 +518,7 @@ export interface ResultadoFiltrado {
   busqueda_ids: string[];
   lotes_no_encontrados: string[];
   producto: string | null;
-  consultas: string[];
+  consultas: ConsultaRelevancia[];
   total_antes: number;
   total_despues: number;
   descartados_ocultos: number;
@@ -528,9 +543,11 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
 
   // Con varios lotes de productos distintos no se concatenan los nombres: la
   // relevancia acepta el anuncio si encaja con cualquiera de las consultas.
-  const consultas = filtros.producto
-    ? [filtros.producto]
-    : consultasDeLotes(lotes);
+  const consultas: ConsultaRelevancia[] = filtros.criterios_relevancia
+    ? [filtros.criterios_relevancia]
+    : filtros.producto
+      ? [filtros.producto]
+      : consultasDeLotes(lotes);
   const productoContexto = filtros.producto ?? lotes[0]?.producto ?? undefined;
   const aceptados = obtenerAceptados();
   const minimo = rangoRelevancia(filtros.relevancia_minima);

@@ -8,10 +8,13 @@ import {
   analizarMercado,
   construirRevisionAgente,
   consultasDeLotes,
+  CriteriosRelevanciaSchema,
   NIVELES_RELEVANCIA,
   obtenerAceptados,
   ProfundidadSchema,
   type AnalisisMercado,
+  type ConsultaRelevancia,
+  type CriteriosRelevancia,
   type NivelRelevancia,
   compararAnuncios,
   descartarAnuncios,
@@ -78,10 +81,10 @@ const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MC
 
 Uso
   mercadillo preparar "producto" [filtros] [--format json|markdown]
-  mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--criterios JSON] [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
-  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
-  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--max-resultados N] [--format json|markdown]
+  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
+  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--max-resultados N] [--format json|markdown]
   mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
   mercadillo estimar <mercado> <precio> [--modalidad envio|recogida] [--format json|markdown]
   mercadillo descartar <url_o_id...> [--format json|markdown]
@@ -98,13 +101,17 @@ Filtros de búsqueda (preparar, buscar)
   --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
   --profundidad P      auto (por defecto: pagina mientras aparezcan anuncios relevantes y para sola) | maxima (agota todas las páginas y pasadas)
   --alt "consulta"     Consulta alternativa (traducción/sinónimo) para Vinted; repetible (máx. 4)
+  --criterios JSON     Reglas de relevancia explícitas (sustituyen al análisis automático), p. ej.
+                       '{"modelos":["x100v"],"variantes_excluidas":["x100vi","x100f"]}'
   --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)
   --modo-navegador M   ${MODOS_NAVEGADOR.join(" | ")} (por defecto: auto; env: MERCADILLO_NAVEGADOR_MODO)
   --format F           ${FORMATOS_SALIDA.join(" | ")} (por defecto: json)
 
 Filtro de relevancia en 2 capas
-  1. Filtro básico automático: cada anuncio sale como alta / dudosa / baja (otro modelo, variante Pro/Mini/Ti,
+  1. Filtro básico: cada anuncio sale como alta / dudosa / baja (otro modelo, variante Pro/Mini/Ti,
      capacidad o talla distinta). Los «baja» no entran en la mediana ni se etiquetan como chollo.
+     Con --criterios se aplican tus reglas (modelos, palabras_clave, obligatorias, variantes_excluidas,
+     marcas, capacidad, talla, generacion) en vez de analizar la consulta automáticamente.
   2. Revisión del agente: lee los dudosos y usa "filtrar --aceptar" / "--descartar".
 
 Arquitectura (5 de 5 mercados en vivo sin API keys)
@@ -140,6 +147,19 @@ function parsearLista(valores: string[] | undefined): string[] | undefined {
     .map((s) => s.trim())
     .filter(Boolean);
   return items.length > 0 ? Array.from(new Set(items)) : undefined;
+}
+
+function parsearCriterios(valor: string | undefined): CriteriosRelevancia | undefined {
+  if (valor === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(valor);
+  } catch {
+    throw new Error(
+      `--criterios debe ser JSON válido, p. ej. '{"modelos":["x100v"],"variantes_excluidas":["x100vi"]}'.`,
+    );
+  }
+  return CriteriosRelevanciaSchema.parse(json);
 }
 
 function parsearMercados(valores: string[] | undefined): Mercado[] | undefined {
@@ -305,6 +325,7 @@ function parsearConsultaComun(
         ? {
             profundidad: { type: "string" },
             alt: { type: "string", multiple: true },
+            criterios: { type: "string" },
             "max-resultados": { type: "string" },
           }
         : {}),
@@ -353,6 +374,9 @@ function parsearConsultaComun(
             .filter(Boolean)
             .slice(0, 4),
         }
+      : {}),
+    ...(extras.profundidad && values.criterios !== undefined
+      ? { criterios_relevancia: parsearCriterios(values.criterios as string) }
       : {}),
   };
 
@@ -527,6 +551,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           "solo-precio": { type: "boolean" },
           "sin-ruido": { type: "boolean" },
           relevancia: { type: "string" },
+          criterios: { type: "string" },
           aceptar: { type: "string", multiple: true },
           descartar: { type: "string", multiple: true },
           "solo-ue": { type: "boolean" },
@@ -562,6 +587,7 @@ async function ejecutar(argv: string[]): Promise<void> {
         aceptar_ids: parsearLista(values.aceptar),
         descartar_ids: parsearLista(values.descartar),
         excluir_fuera_ue: Boolean(values["solo-ue"]),
+        criterios_relevancia: parsearCriterios(values.criterios),
       });
 
       if (resultado.busqueda_ids.length === 0) {
@@ -610,15 +636,17 @@ async function ejecutar(argv: string[]): Promise<void> {
           aceptar: { type: "string", multiple: true },
           "max-resultados": { type: "string" },
           producto: { type: "string" },
+          criterios: { type: "string" },
           format: { type: "string" },
         },
         allowPositionals: true,
       });
 
       const formato = parsearFormato(values.format);
+      const criterios = parsearCriterios(values.criterios);
       const aceptarIds = parsearLista(values.aceptar);
       if (aceptarIds) aceptarAnuncios(aceptarIds);
-      let consultasLotes: string[] = [];
+      let consultasLotes: ConsultaRelevancia[] = [];
       const modalidadFlag = values.modalidad
         ? parsearModalidad(values.modalidad)
         : undefined;
@@ -661,7 +689,7 @@ async function ejecutar(argv: string[]): Promise<void> {
 
       const analisisCompleto = analizarMercado(anuncios, {
         producto: productoContexto,
-        consultas: consultasLotes,
+        consultas: criterios ? [criterios] : consultasLotes,
         aceptados: obtenerAceptados(),
         presupuesto_eur: presupuesto,
         precio_nuevo_eur: precioNuevo,

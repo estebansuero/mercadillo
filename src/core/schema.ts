@@ -137,6 +137,83 @@ export const ListingSchema = z.object({
 export type Listing = z.infer<typeof ListingSchema>;
 export type ListingInput = z.input<typeof ListingSchema>;
 
+const TerminoCriterioSchema = z.string().trim().min(1).max(120);
+
+/**
+ * Reglas de relevancia que redacta el agente (LLM) a partir de lo que pidió el
+ * usuario. Sustituyen al análisis automático de la consulta (listas fijas de
+ * marcas, variantes y sinónimos): el código solo las aplica a todos los títulos.
+ */
+export const CriteriosRelevanciaSchema = z
+  .object({
+    modelos: z
+      .array(TerminoCriterioSchema)
+      .max(6)
+      .optional()
+      .describe(
+        "Códigos de modelo que deben aparecer (X100V, TR-8S, 75192, WH-1000XM4). Admite espacios/guiones opcionales y detecta códigos hermanos (X100VI, TR-8, V15 frente a V11) como otro modelo. Alternativas con «|»: 'a2337|mgn63'",
+      ),
+    palabras_clave: z
+      .array(TerminoCriterioSchema)
+      .max(10)
+      .optional()
+      .describe(
+        "Palabras que identifican el producto (paperwhite, retro-x, switch). Traducciones o sinónimos con «|»: 'polar|polaire|fleece|pile'. Si falta alguna, el anuncio queda `dudosa` para que lo revises (si no aparece ninguna ni el modelo, `baja`)",
+      ),
+    obligatorias: z
+      .array(TerminoCriterioSchema)
+      .max(6)
+      .optional()
+      .describe(
+        "Términos sin los que NO es el producto pedido (oled al buscar Switch OLED, pro al buscar AirPods Pro). Si falta alguno → `baja`. Alternativas con «|»",
+      ),
+    variantes_excluidas: z
+      .array(TerminoCriterioSchema)
+      .max(20)
+      .optional()
+      .describe(
+        "Términos que indican otro modelo, variante o producto (lite, mini, pro max, x100vi, niño|kids). Si aparece alguno → `baja`",
+      ),
+    marcas: z
+      .array(TerminoCriterioSchema)
+      .max(6)
+      .optional()
+      .describe(
+        "Marcas del producto. Son opcionales en el título salvo que no haya modelos, palabras clave ni obligatorias",
+      ),
+    capacidad: z
+      .string()
+      .trim()
+      .regex(/^\d+\s?(?:gb|tb)$/i, "Usa el formato 128GB o 1TB")
+      .optional()
+      .describe("Capacidad pedida (128GB, 1TB): si el título declara otra → `baja`"),
+    talla: z
+      .string()
+      .trim()
+      .min(1)
+      .max(6)
+      .optional()
+      .describe("Talla pedida (M, 42): si el título declara otra → `baja`"),
+    generacion: z
+      .int()
+      .min(1)
+      .max(30)
+      .optional()
+      .describe("Generación pedida (11 para Kindle 11ª): si el título declara otra → `baja`"),
+  })
+  .refine(
+    (c) =>
+      [c.modelos, c.palabras_clave, c.obligatorias, c.marcas].some(
+        (l) => (l?.length ?? 0) > 0,
+      ),
+    { message: "Indica al menos modelos, palabras_clave, obligatorias o marcas" },
+  )
+  .describe(
+    "Reglas de relevancia que redactas TÚ tras entender el producto (recomendado siempre). Sustituyen al análisis automático de `producto`/`consultas_alternativas` (listas fijas de marcas, variantes y sinónimos): Mercadillo solo las aplica a todos los títulos. Los títulos `dudosa` siguen llegando a `revision_agente`",
+  );
+
+export type CriteriosRelevancia = z.infer<typeof CriteriosRelevanciaSchema>;
+
 export const SearchQuerySchema = z
   .object({
     producto: z
@@ -190,8 +267,9 @@ export const SearchQuerySchema = z
       .max(4)
       .optional()
       .describe(
-        "Consultas equivalentes que redacta el agente (traducciones o sinónimos: 'veste polaire Patagonia Retro-X', 'Patagonia Retro-X fleece'). Se lanzan en mercados_alternativas y cuentan para el filtro de relevancia",
+        "Consultas equivalentes que redacta el agente (traducciones o sinónimos: 'veste polaire Patagonia Retro-X', 'Patagonia Retro-X fleece'). Se lanzan en mercados_alternativas y cuentan para el filtro de relevancia salvo que se den criterios_relevancia",
       ),
+    criterios_relevancia: CriteriosRelevanciaSchema.optional(),
     mercados_alternativas: z
       .array(MercadoSchema)
       .min(1)
@@ -346,6 +424,9 @@ export const FilterInputSchema = z
       .max(200)
       .optional()
       .describe("Contexto del producto para la detección de ruido"),
+    criterios_relevancia: CriteriosRelevanciaSchema.optional().describe(
+      "Reglas de relevancia que redactas TÚ; sustituyen a las guardadas en los lotes (y a `producto`) para reevaluar la muestra sin volver a buscar",
+    ),
     aceptar_ids: z
       .array(z.string().trim().min(1).max(2048))
       .max(100)

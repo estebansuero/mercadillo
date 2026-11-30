@@ -20,6 +20,8 @@ export {
   HttpsUrlSchema,
   ListingSchema,
   SearchQuerySchema,
+  CriteriosRelevanciaSchema,
+  type CriteriosRelevancia,
   InspectInputSchema,
   CompareListingItemSchema,
   CompareInputSchema,
@@ -110,6 +112,8 @@ export {
   extraerGeneracion,
   rangoRelevancia,
   describirConsulta,
+  describirCriterios,
+  type ConsultaRelevancia,
   type NivelRelevancia,
   type EvaluacionRelevancia,
 } from "./relevance.js";

@@ -10,6 +10,7 @@ import {
   type SearchQuery,
   type SearchQueryParsed,
   type Profundidad,
+  type ConsultaRelevancia,
 } from "../core/index.js";
 import {
   debeSeguirPaginando,
@@ -212,8 +213,8 @@ export interface ResultadoBusquedaFuentes {
   fuentes: ResultadoFuenteBusqueda[];
   mercados_sin_acceso_directo: Mercado[];
   profundidad: Profundidad;
-  /** Consulta original + alternativas (sirven al filtro de relevancia). */
-  consultas: string[];
+  /** Consulta original + alternativas, o los criterios del agente (filtro de relevancia). */
+  consultas: ConsultaRelevancia[];
   duracion_ms: number;
   aviso: string;
 }
@@ -479,7 +480,9 @@ export async function buscarEnFuentes(
   const plan = prepararBusqueda(query);
   const config = CONFIG_PROFUNDIDAD[query.profundidad];
   const limite = query.limite_por_mercado ?? config.limite;
-  const consultasRelevancia = [query.producto, ...(query.consultas_alternativas ?? [])];
+  const consultasRelevancia: ConsultaRelevancia[] = query.criterios_relevancia
+    ? [query.criterios_relevancia]
+    : [query.producto, ...(query.consultas_alternativas ?? [])];
   const control: ControlRendimiento = {
     adaptativo: config.adaptativo,
     esRelevante: (titulo) =>
@@ -820,7 +823,7 @@ export async function buscarEnFuentes(
     fuentes: fuentesSalida,
     mercados_sin_acceso_directo: sinAccesoDirecto,
     profundidad: query.profundidad,
-    consultas: [query.producto, ...(query.consultas_alternativas ?? [])],
+    consultas: consultasRelevancia,
     duracion_ms: Date.now() - inicioBusqueda,
     aviso,
   };

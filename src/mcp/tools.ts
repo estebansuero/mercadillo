@@ -6,6 +6,7 @@ import {
   compararAnuncios,
   construirRevisionAgente,
   consultasDeLotes,
+  CriteriosRelevanciaSchema,
   NIVELES_RELEVANCIA,
   obtenerAceptados,
   ProfundidadSchema,
@@ -25,6 +26,7 @@ import {
   ModoNavegadorSchema,
   obtenerLotes,
   OrdenBusquedaSchema,
+  type ConsultaRelevancia,
   type Listing,
   type SearchQuery,
 } from "../core/index.js";
@@ -163,6 +165,7 @@ const BuscarInputSchema = z.object({
     .max(MERCADOS.length)
     .optional()
     .describe("Mercados donde lanzar consultas_alternativas (por defecto solo vinted; eBay limita por IP con pocas peticiones)"),
+  criterios_relevancia: CriteriosRelevanciaSchema.optional(),
   max_resultados: MaxResultadosCampo,
 });
 
@@ -257,6 +260,9 @@ const FiltrarInputSchema = z.object({
     .optional()
     .describe("URLs o IDs a descartar de la sesión"),
   producto: z.string().trim().min(1).max(200).optional(),
+  criterios_relevancia: CriteriosRelevanciaSchema.optional().describe(
+    "Reglas de relevancia que redactas TÚ; sustituyen a las de los lotes para reevaluar la muestra sin volver a buscar (p. ej. tras ver los dudosos)",
+  ),
   modalidad: ModalidadCompraSchema.optional().default("envio"),
   aceptar_ids: z
     .array(z.string().trim().min(1).max(2048))
@@ -302,6 +308,9 @@ const AnalizarMercadoInputSchema = z.object({
     .max(200)
     .optional()
     .describe("Producto buscado para afinar el detector de accesorios/ruido"),
+  criterios_relevancia: CriteriosRelevanciaSchema.optional().describe(
+    "Reglas de relevancia que redactas TÚ; sustituyen a las de los lotes y a `producto` para decidir qué entra en la mediana",
+  ),
   presupuesto_eur: ImporteEurSchema.optional().describe(
     "Presupuesto máximo en euros",
   ),
@@ -468,6 +477,7 @@ export function registrarHerramientas(server: McpServer): void {
         profundidad: entrada.profundidad,
         consultas_alternativas: entrada.consultas_alternativas,
         mercados_alternativas: entrada.mercados_alternativas,
+        criterios_relevancia: entrada.criterios_relevancia,
       };
 
       const resultado = await buscarEnFuentes(query);
@@ -665,6 +675,7 @@ export function registrarHerramientas(server: McpServer): void {
         relevancia_minima: entrada.relevancia_minima,
         excluir_fuera_ue: entrada.excluir_fuera_ue,
         producto: entrada.producto,
+        criterios_relevancia: entrada.criterios_relevancia,
       });
 
       if (resultado.busqueda_ids.length === 0) {
@@ -730,7 +741,7 @@ export function registrarHerramientas(server: McpServer): void {
       let busquedaIdsUsados: string[] = [];
       let lotesNoEncontrados: string[] = [];
       let productoContexto = entrada.producto;
-      let consultasLotes: string[] = [];
+      let consultasLotes: ConsultaRelevancia[] = [];
       const erroresEntrada: string[] = [];
 
       const cargarDesdeSesion =
@@ -783,7 +794,11 @@ export function registrarHerramientas(server: McpServer): void {
 
       const analisisCompleto = analizarMercado(Array.from(combinados.values()), {
         producto: productoContexto,
-        consultas: entrada.producto ? [entrada.producto] : consultasLotes,
+        consultas: entrada.criterios_relevancia
+          ? [entrada.criterios_relevancia]
+          : entrada.producto
+            ? [entrada.producto]
+            : consultasLotes,
         aceptados: obtenerAceptados(),
         presupuesto_eur: entrada.presupuesto_eur,
         precio_nuevo_eur: entrada.precio_nuevo_eur,

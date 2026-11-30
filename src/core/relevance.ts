@@ -12,7 +12,13 @@
  *   título que no tiene nada que ver (rellenos de Wallapop cuando hay pocos resultados).
  *
  * Los anuncios `baja` nunca entran en la mediana ni se etiquetan como chollo.
+ *
+ * Si el agente aporta `criterios_relevancia` (modelos, palabras clave, variantes
+ * excluidas…), se aplican esos criterios en lugar de analizar la consulta con
+ * las listas fijas de este módulo, que quedan como respaldo para la CLI.
  */
+
+import type { CriteriosRelevancia } from "./schema.js";
 
 export type NivelRelevancia = "alta" | "dudosa" | "baja";
 
@@ -432,6 +438,164 @@ function evaluarContraConsulta(
   return { nivel, motivos, consulta: consulta.original };
 }
 
+/** Divide «polar|polaire|fleece» en alternativas normalizadas (sin tildes, minúsculas). */
+function alternativas(termino: string): string[] {
+  return termino
+    .split("|")
+    .map((t) =>
+      t
+        .normalize("NFD")
+        .replace(/\p{Mark}+/gu, "")
+        .toLowerCase()
+        .trim(),
+    )
+    .filter((t) => /[a-z0-9]/.test(t));
+}
+
+/** ¿Aparece el término como palabra(s) completa(s)? Admite «game boy» ⇄ «gameboy», «tr-8s» ⇄ «tr8s». */
+function contieneTermino(tituloNorm: string, termino: string): boolean {
+  const patron = patronModelo(termino);
+  if (!patron) return false;
+  return new RegExp(`(?:^|\\s)${patron}(?=$|\\s)`).test(tituloNorm);
+}
+
+function contieneAlguna(tituloNorm: string, grupo: string): string | null {
+  return alternativas(grupo).find((t) => contieneTermino(tituloNorm, t)) ?? null;
+}
+
+const ORDEN_MODELO: Record<ResultadoModelo, number> = {
+  exacto: 3,
+  sufijo: 2,
+  conflicto: 1,
+  falta: 0,
+};
+
+/** Resumen legible de los criterios (aparece como `consulta` en la evaluación). */
+export function describirCriterios(c: CriteriosRelevancia): string {
+  const partes = [
+    ...(c.marcas ?? []),
+    ...(c.modelos ?? []),
+    ...(c.palabras_clave ?? []),
+    ...(c.obligatorias ?? []),
+    c.capacidad ?? "",
+    c.talla ? `talla ${c.talla}` : "",
+    c.generacion ? `${c.generacion}ª gen` : "",
+  ].filter(Boolean);
+  return `criterios del agente: ${partes.join(" ")}`;
+}
+
+/**
+ * Aplica literalmente los criterios que redactó el agente. No usa las listas
+ * fijas de marcas, variantes ni sinónimos: lo que no está en los criterios no
+ * se juzga (salvo los códigos hermanos de un modelo pedido).
+ */
+function evaluarContraCriterios(
+  tituloNorm: string,
+  c: CriteriosRelevancia,
+): EvaluacionRelevancia {
+  const motivos: string[] = [];
+  let nivel: NivelRelevancia = "alta";
+  const bajar = (a: NivelRelevancia) => {
+    if (RANGO[a] < RANGO[nivel]) nivel = a;
+  };
+
+  for (const grupo of c.variantes_excluidas ?? []) {
+    const hallada = contieneAlguna(tituloNorm, grupo);
+    if (hallada) {
+      motivos.push(`variante excluida: «${hallada}»`);
+      bajar("baja");
+    }
+  }
+
+  for (const grupo of c.obligatorias ?? []) {
+    if (!contieneAlguna(tituloNorm, grupo)) {
+      motivos.push(`no menciona «${grupo}» (obligatorio)`);
+      bajar("baja");
+    }
+  }
+
+  const palabras = c.palabras_clave ?? [];
+  const faltan = palabras.filter((g) => !contieneAlguna(tituloNorm, g));
+  const cobertura =
+    palabras.length === 0 ? 1 : (palabras.length - faltan.length) / palabras.length;
+
+  let modelosOk = true;
+  for (const grupo of c.modelos ?? []) {
+    const alts = alternativas(grupo);
+    if (alts.length === 0) continue;
+    const r = alts
+      .map((m) => evaluarModelo(tituloNorm, m))
+      .reduce((a, b) => (ORDEN_MODELO[b] > ORDEN_MODELO[a] ? b : a));
+    if (r === "exacto") continue;
+    modelosOk = false;
+    if (r === "sufijo") {
+      motivos.push(`el código «${grupo}» aparece con otro sufijo`);
+      bajar("dudosa");
+    } else if (r === "conflicto") {
+      motivos.push(`otro modelo (no «${grupo}»)`);
+      bajar("baja");
+    } else {
+      motivos.push(`no menciona «${grupo}»`);
+      bajar(cobertura >= 0.5 && palabras.length > 0 ? "dudosa" : "baja");
+    }
+  }
+
+  const hayModelos = (c.modelos?.length ?? 0) > 0;
+  if (faltan.length > 0) {
+    // Falta alguna pero hay pruebas de que es el producto → que lo revise el agente.
+    motivos.push(`faltan palabras: ${faltan.join(", ")}`);
+    bajar(cobertura > 0 || (hayModelos && modelosOk) ? "dudosa" : "baja");
+  }
+
+  if (c.capacidad) {
+    const pedida = c.capacidad.toLowerCase().replace(/\s+/g, "");
+    const enTitulo = Array.from(
+      tituloNorm.matchAll(/(?:^|\s)(\d+)\s?(gb|tb)(?=$|\s)/g),
+    ).map((m) => `${m[1]}${m[2]}`);
+    if (enTitulo.length > 0 && !enTitulo.includes(pedida)) {
+      motivos.push(`capacidad distinta: ${enTitulo.join(", ")}`);
+      bajar("baja");
+    }
+  }
+
+  if (c.talla) {
+    const pedida = normalizarTalla(normalizarParaRelevancia(c.talla));
+    const tallas = Array.from(
+      tituloNorm.matchAll(
+        /(?:^|\s)(?:talla|size|taille|taglia|tg)\s([a-z0-9]{1,4})(?=$|\s)/g,
+      ),
+    ).map((m) => normalizarTalla(m[1]));
+    if (tallas.length > 0 && !tallas.includes(pedida)) {
+      const esNumero = (t: string) => /^\d+$/.test(t);
+      const mismoFormato = tallas.some((t) => esNumero(t) === esNumero(pedida));
+      motivos.push(`talla distinta: ${tallas.join(", ")}`);
+      bajar(mismoFormato ? "baja" : "dudosa");
+    }
+  }
+
+  if (c.generacion) {
+    const genTitulo = extraerGeneracion(tituloNorm);
+    if (genTitulo && genTitulo !== String(c.generacion)) {
+      motivos.push(`otra generación (${genTitulo}ª, no ${c.generacion}ª)`);
+      bajar("baja");
+    }
+  }
+
+  const marcas = c.marcas ?? [];
+  if (
+    marcas.length > 0 &&
+    !hayModelos &&
+    palabras.length === 0 &&
+    (c.obligatorias?.length ?? 0) === 0 &&
+    !marcas.some((m) => contieneAlguna(tituloNorm, m))
+  ) {
+    motivos.push(`no menciona ${marcas.join(" ")}`);
+    bajar("baja");
+  }
+
+  return { nivel, motivos, consulta: describirCriterios(c) };
+}
+
 const cacheConsultas = new Map<string, ConsultaAnalizada>();
 
 function consultaAnalizada(consulta: string): ConsultaAnalizada {
@@ -445,21 +609,33 @@ function consultaAnalizada(consulta: string): ConsultaAnalizada {
 }
 
 /**
+ * Una consulta de texto (se analiza automáticamente) o los criterios
+ * estructurados que redactó el agente (se aplican tal cual).
+ */
+export type ConsultaRelevancia = string | CriteriosRelevancia;
+
+/**
  * Evalúa un título frente a una o varias consultas equivalentes (p. ej. la
- * original más traducciones) y devuelve la mejor coincidencia.
+ * original más traducciones, o los criterios del agente de cada lote) y
+ * devuelve la mejor coincidencia.
  */
 export function evaluarRelevancia(
   titulo: string,
-  consultas: readonly string[],
+  consultas: readonly ConsultaRelevancia[],
 ): EvaluacionRelevancia {
-  const validas = consultas.map((c) => c.trim()).filter(Boolean);
+  const validas = consultas
+    .map((c) => (typeof c === "string" ? c.trim() : c))
+    .filter(Boolean);
   if (validas.length === 0) {
     return { nivel: "alta", motivos: [], consulta: null };
   }
   const tituloNorm = normalizarParaRelevancia(titulo);
   let mejor: EvaluacionRelevancia | null = null;
   for (const c of validas) {
-    const r = evaluarContraConsulta(tituloNorm, consultaAnalizada(c));
+    const r =
+      typeof c === "string"
+        ? evaluarContraConsulta(tituloNorm, consultaAnalizada(c))
+        : evaluarContraCriterios(tituloNorm, c);
     if (
       !mejor ||
       RANGO[r.nivel] > RANGO[mejor.nivel] ||

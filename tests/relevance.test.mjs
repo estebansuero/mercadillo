@@ -361,3 +361,123 @@ describe("sesión: aceptar_ids y relevancia_minima", () => {
     assert.equal(todo.total_despues, 3);
   });
 });
+
+describe("criterios_relevancia (reglas del agente)", () => {
+  const conCriterios = (titulo, criterios) => evaluarRelevancia(titulo, [criterios]);
+
+  it("aplica modelos y detecta códigos hermanos sin listas fijas", () => {
+    const c = { marcas: ["fujifilm"], modelos: ["x100v"] };
+    assert.equal(conCriterios("Fujifilm X100V plata", c).nivel, "alta");
+    assert.equal(conCriterios("Fuji X 100 V con caja", c).nivel, "alta");
+    assert.equal(conCriterios("Fujifilm X100F", c).nivel, "baja");
+    assert.equal(conCriterios("Fujifilm X100VI", c).nivel, "dudosa");
+    const excl = { ...c, variantes_excluidas: ["x100vi"] };
+    assert.equal(conCriterios("Fujifilm X100VI", excl).nivel, "baja");
+    assert.match(conCriterios("Fujifilm X100VI", excl).motivos.join(" "), /variante excluida/);
+  });
+
+  it("variantes excluidas y obligatorias deciden lo que una lista fija no sabe", () => {
+    const switchOled = {
+      palabras_clave: ["switch"],
+      obligatorias: ["oled"],
+      variantes_excluidas: ["lite"],
+    };
+    assert.equal(conCriterios("Nintendo Switch OLED blanca", switchOled).nivel, "alta");
+    assert.equal(conCriterios("Nintendo Switch modelo V2", switchOled).nivel, "baja");
+    assert.equal(conCriterios("Switch Lite OLED turquesa", switchOled).nivel, "baja");
+    // «Signature» no está en ninguna lista fija: solo lo excluye el agente.
+    const kindle = {
+      palabras_clave: ["kindle", "paperwhite"],
+      generacion: 11,
+      variantes_excluidas: ["signature"],
+    };
+    assert.equal(conCriterios("Kindle Paperwhite 11ª generación 16GB", kindle).nivel, "alta");
+    assert.equal(conCriterios("Kindle Paperwhite Signature Edition", kindle).nivel, "baja");
+    assert.equal(conCriterios("Kindle Paperwhite 10 gen", kindle).nivel, "baja");
+    assert.equal(evaluarRelevancia("Kindle Paperwhite Signature Edition", ["kindle paperwhite"]).nivel, "alta");
+  });
+
+  it("palabras clave con alternativas «|» cubren traducciones", () => {
+    const c = { marcas: ["patagonia"], palabras_clave: ["polar|polaire|fleece|pile", "retro-x|retro x"] };
+    assert.equal(conCriterios("Veste polaire Patagonia Retro-X", c).nivel, "alta");
+    assert.equal(conCriterios("Patagonia Retro X fleece jacket", c).nivel, "alta");
+    assert.equal(conCriterios("Patagonia Retro-X chaleco", c).nivel, "dudosa");
+    assert.equal(conCriterios("Chaqueta Patagonia Torrentshell", c).nivel, "baja");
+  });
+
+  it("capacidad y talla declaradas distintas bajan a baja", () => {
+    const c = { palabras_clave: ["iphone"], modelos: ["13"], capacidad: "128GB", variantes_excluidas: ["pro", "mini"] };
+    assert.equal(conCriterios("iPhone 13 128 GB azul", c).nivel, "alta");
+    assert.equal(conCriterios("iPhone 13 256GB", c).nivel, "baja");
+    assert.equal(conCriterios("iPhone 13 Pro 128GB", c).nivel, "baja");
+    const t = { palabras_clave: ["chaqueta", "patagonia"], talla: "M" };
+    assert.equal(conCriterios("Chaqueta Patagonia talla L", t).nivel, "baja");
+    assert.equal(conCriterios("Chaqueta Patagonia talla medium", t).nivel, "alta");
+  });
+
+  it("valida el esquema: exige al menos una regla positiva", () => {
+    assert.throws(() =>
+      SearchQuerySchema.parse({ producto: "x", criterios_relevancia: { variantes_excluidas: ["lite"] } }),
+    );
+    assert.throws(() =>
+      SearchQuerySchema.parse({ producto: "x", criterios_relevancia: { modelos: ["a"], capacidad: "mucha" } }),
+    );
+    const ok = SearchQuerySchema.parse({ producto: "x", criterios_relevancia: { modelos: ["a1"] } });
+    assert.deepEqual(ok.criterios_relevancia, { modelos: ["a1"] });
+  });
+
+  it("analizarMercado usa los criterios y no deja que `producto` rescate excluidos", () => {
+    const anuncios = [
+      anuncio("1", "Kindle Paperwhite 11ª gen", 100),
+      anuncio("2", "Kindle Paperwhite 11ª gen", 110),
+      anuncio("3", "Kindle Paperwhite 11ª gen", 105),
+      anuncio("4", "Kindle Paperwhite Signature Edition 11 gen", 150),
+    ];
+    const r = analizarMercado(anuncios, {
+      producto: "Kindle Paperwhite",
+      consultas: [{ palabras_clave: ["kindle", "paperwhite"], variantes_excluidas: ["signature"] }],
+    });
+    assert.equal(r.anuncios.length, 3);
+    assert.equal(r.estadisticas.mediana_eur, 105);
+    const rev = construirRevisionAgente(r);
+    assert.match(rev.instrucciones, /criterios_relevancia/);
+  });
+});
+
+describe("sesión: criterios_relevancia en lotes y filtrar", () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-crit-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    limpiarSesion();
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("usa los criterios guardados en el lote y permite sustituirlos al filtrar", () => {
+    const lote = guardarLote(
+      [
+        anuncio("1", "Nintendo Switch OLED", 250),
+        anuncio("2", "Nintendo Switch Lite", 120),
+        anuncio("3", "Nintendo Switch V2", 180),
+      ],
+      {
+        producto: "Nintendo Switch",
+        consulta: {
+          producto: "Nintendo Switch",
+          criterios_relevancia: { palabras_clave: ["switch"], obligatorias: ["oled"] },
+        },
+      },
+    );
+    const conLote = filtrarLotes({ busqueda_ids: [lote.id] });
+    assert.deepEqual(conLote.anuncios.map((a) => a.id), ["1"]);
+
+    const sustituidos = filtrarLotes({
+      busqueda_ids: [lote.id],
+      criterios_relevancia: { palabras_clave: ["switch"], variantes_excluidas: ["lite"] },
+    });
+    assert.deepEqual(sustituidos.anuncios.map((a) => a.id).sort(), ["1", "3"]);
+  });
+});

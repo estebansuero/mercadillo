@@ -9,6 +9,7 @@ import {
   evaluarRelevancia,
   extraerGeneracion,
   rangoRelevancia,
+  type ConsultaRelevancia,
   type NivelRelevancia,
 } from "./relevance.js";
 
@@ -253,9 +254,10 @@ export interface AnalizarMercadoOpciones {
   producto?: string;
   /**
    * Consultas equivalentes para el filtro de relevancia (producto original,
-   * traducciones o variantes de lotes combinados). Si se omite, usa `producto`.
+   * traducciones, variantes de lotes combinados o criterios estructurados del
+   * agente). Si se omite o está vacío, usa `producto`.
    */
-  consultas?: string[];
+  consultas?: ConsultaRelevancia[];
   /** Claves `mercado:id` (o URL/id) confirmadas como relevantes por el agente. */
   aceptados?: ReadonlySet<string>;
   presupuesto_eur?: number;
@@ -319,7 +321,7 @@ export interface EstadisticasMercado {
 
 export interface AnalisisMercado {
   producto: string | null;
-  consultas: string[];
+  consultas: ConsultaRelevancia[];
   modalidad: ModalidadCompra;
   presupuesto_eur: number | null;
   precio_nuevo_eur: number | null;
@@ -503,13 +505,33 @@ function estaAceptado(anuncio: Listing, aceptados?: ReadonlySet<string>): boolea
   );
 }
 
+/**
+ * Consultas para el filtro de relevancia. `producto` solo se usa si no hay
+ * otras: así no «rescata» anuncios que los criterios del agente excluyen.
+ */
 function consultasEfectivas(
   opts: Pick<AnalizarMercadoOpciones, "producto" | "consultas">,
-): string[] {
-  const lista = [...(opts.producto ? [opts.producto] : []), ...(opts.consultas ?? [])]
-    .map((c) => c.trim())
-    .filter(Boolean);
-  return Array.from(new Set(lista));
+): ConsultaRelevancia[] {
+  const base: ConsultaRelevancia[] =
+    opts.consultas && opts.consultas.length > 0
+      ? opts.consultas
+      : opts.producto
+        ? [opts.producto]
+        : [];
+  const textos = new Set<string>();
+  const salida: ConsultaRelevancia[] = [];
+  for (const c of base) {
+    if (typeof c !== "string") {
+      salida.push(c);
+      continue;
+    }
+    const t = c.trim();
+    if (t && !textos.has(t)) {
+      textos.add(t);
+      salida.push(t);
+    }
+  }
+  return salida;
 }
 
 /**
@@ -962,8 +984,11 @@ export function construirRevisionAgente(
     })
     .filter((c) => c.motivos.length > 0)
     .slice(0, 12);
+  const conCriterios = analisis.consultas.some((c) => typeof c !== "string");
   const instrucciones = [
-    "Filtro básico aplicado: los anuncios `baja` (otro modelo/variante/capacidad/talla o sin relación) no cuentan en la mediana ni se muestran.",
+    conCriterios
+      ? "Filtro aplicado con tus `criterios_relevancia`: los anuncios `baja` (variante excluida, otro modelo, falta un término obligatorio, otra capacidad/talla/generación) no cuentan en la mediana ni se muestran."
+      : "Filtro básico automático aplicado (listas fijas de marcas/variantes): los anuncios `baja` (otro modelo/variante/capacidad/talla o sin relación) no cuentan en la mediana ni se muestran. Si ves fallos, pasa `criterios_relevancia` a filtrar_resultados con tus propias reglas.",
     dudosos.length > 0
       ? "Lee los títulos de `dudosos` y decide tú: llama a filtrar_resultados con `aceptar_ids` (son el producto pedido) y/o `descartar_ids` (no lo son), y vuelve a analizar."
       : "No hay anuncios dudosos que revisar.",
