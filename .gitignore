@@ -3,3 +3,6 @@ dist/
 .env
 .env.*
 *.tsbuildinfo
+
+# Vídeo de presentación (todo: proyectos, audio, logos y renders). No se sube al repo.
+video/
