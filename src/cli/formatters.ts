@@ -166,7 +166,7 @@ export function formatearRevision(revision: RevisionAgente | undefined): string[
     const ind = revision.indice_lote;
     lineas.push(
       "",
-      `_Índice del lote completo (${ind.total_anuncios} anuncios: ${ind.por_nivel.alta} A, ${ind.por_nivel.dudosa} D, ${ind.por_nivel.baja} B${ind.lineas_omitidas > 0 ? `; ${ind.lineas_omitidas} líneas omitidas por tamaño` : ""}). ${ind.leyenda}_`,
+      `_Índice (${ind.alcance}: ${ind.total_anuncios} anuncios: ${ind.por_nivel.alta} A, ${ind.por_nivel.dudosa} D, ${ind.por_nivel.baja} B${ind.lineas_omitidas > 0 ? `; ${ind.lineas_omitidas} líneas omitidas por tamaño` : ""}). ${ind.leyenda}_`,
       "",
       "```",
       ...ind.lineas,
@@ -461,7 +461,7 @@ export function formatearInspeccion(
   const lineas: string[] = [
     `### Ficha de anuncio (${a.mercado}): ${a.titulo}${resultado.detalle_parcial ? " *(datos de búsqueda)*" : ""}`,
     `- URL: ${a.url}${resultado.modo_navegador_usado ? ` · Modo navegador: ${resultado.modo_navegador_usado}` : ""}`,
-    `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${envioTexto}** · Comisión: **${comisionTexto}**`,
+    `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${envioTexto}** · Comisión o protección al comprador: **${comisionTexto}**`,
   ];
   if (resultado.desde_cache_inspeccion) {
     lineas.push("- Nota: ficha reutilizada de una inspección de hace menos de 30 min (no gasta presupuesto).");

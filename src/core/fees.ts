@@ -298,7 +298,12 @@ export interface OpcionesEntrega {
 export interface OpcionesEntregaInput extends CosteEfectivoInput {
   mercado: Mercado;
   ubicacion?: string | null;
+  /** Origen del envío deducido de la ubicación (fuera de la UE suma IVA de importación). */
+  origen?: "es" | "es_canarias" | "ue" | "fuera_ue" | null;
 }
+
+/** IVA de importación en España para envíos desde fuera de la UE. */
+export const IVA_IMPORTACION = 0.21;
 
 /**
  * Las dos formas de comprar un anuncio y lo que cuesta cada una. Son datos por
@@ -309,11 +314,24 @@ export function opcionesEntrega(anuncio: OpcionesEntregaInput): OpcionesEntrega 
   const precio = anuncio.precio_eur;
   const donde = anuncio.ubicacion?.trim() || null;
   const conEnvio = calcularCosteEfectivo({ ...anuncio, envio_disponible: true }, "envio");
-  const costeEnvio = conEnvio.coste_estimado_eur;
-  const detalleEnvio =
+  let costeEnvio = conEnvio.coste_estimado_eur;
+  let detalleEnvio =
     costeEnvio !== null
       ? `precio + envío + comisión${conEnvio.estimado ? " (orientativo)" : ""}`
       : `precio + comisión ${conEnvio.coste_articulo_mas_comision_eur ?? "?"} € + envío pendiente de confirmar en la ficha`;
+  if (anuncio.origen === "fuera_ue") {
+    // El IVA de importación se paga al recibirlo, sobre precio + envío; el transportista
+    // puede cobrar además la gestión aduanera.
+    if (costeEnvio !== null) {
+      const iva = desdeCentimos(Math.round(aCentimos(costeEnvio) * IVA_IMPORTACION));
+      costeEnvio = desdeCentimos(aCentimos(costeEnvio) + aCentimos(iva));
+      detalleEnvio += ` + IVA de importación 21 % (~${iva} €), más la posible gestión aduanera del transportista`;
+    } else {
+      detalleEnvio += "; además, IVA de importación del 21 % y posible gestión aduanera";
+    }
+  } else if (anuncio.origen === "es_canarias") {
+    detalleEnvio += "; desde Canarias, Ceuta o Melilla puede haber DUA y gestión aduanera";
+  }
   const envio = (posible: boolean | null): OpcionEntrega =>
     posible === false
       ? { posible: false, coste_eur: null, detalle: "el vendedor no hace envíos" }

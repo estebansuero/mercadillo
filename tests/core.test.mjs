@@ -529,3 +529,14 @@ describe("opciones de entrega: con envío y en persona / tienda", () => {
     assert.equal(eb.en_persona.posible, null);
   });
 });
+
+describe("envío desde fuera de la UE", () => {
+  it("suma el IVA de importación al coste con envío", async () => {
+    const { opcionesEntrega } = await import("../dist/core/index.js");
+    const jp = opcionesEntrega({ mercado: "ebay", precio_eur: 700, envio_eur: 20, origen: "fuera_ue" });
+    assert.equal(jp.envio.coste_eur, 871.2, "720 € + 21 % de IVA");
+    assert.match(jp.envio.detalle, /IVA de importación 21 % \(~151.2 €\)/);
+    const es = opcionesEntrega({ mercado: "ebay", precio_eur: 700, envio_eur: 20, origen: "es" });
+    assert.equal(es.envio.coste_eur, 720);
+  });
+});

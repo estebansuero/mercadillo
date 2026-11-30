@@ -3,6 +3,7 @@ import {
   PATRON_REFERENCIA,
   resolverReferencia,
   calcularCosteEfectivo,
+  deducirOrigen,
   opcionesEntrega,
   type OpcionesEntrega,
   estimarCostePlataforma,
@@ -474,6 +475,7 @@ async function inspeccionarAnuncioSinPresupuesto(
     estimacion_coste,
     entrega: opcionesEntrega({
       ...anuncio,
+      origen: deducirOrigen(anuncio).origen,
       envio_eur: anuncio.envio_eur ?? estimacion_coste?.envio_confirmado_eur ?? null,
     }),
     imagenes_adjuntas,

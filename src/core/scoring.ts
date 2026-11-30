@@ -762,7 +762,7 @@ export function analizarMercado(
       coste_es_estimado: coste.estimado,
       dentro_presupuesto: dentroPresupuesto,
       ahorro_vs_nuevo_eur: ahorroVsNuevo,
-      entrega: opcionesEntrega(anuncio),
+      entrega: opcionesEntrega({ ...anuncio, origen: origen.origen }),
     });
   }
 
@@ -920,7 +920,7 @@ export function construirRevisionAgente(
   const conCriterios = analisis.consultas.some((c) => typeof c !== "string");
   const instrucciones = [
     indice
-      ? `\`indice_lote\` lista TODO el lote (${indice.total_anuncios} anuncios${indice.lineas_omitidas > 0 ? `, ${indice.lineas_omitidas} líneas omitidas por tamaño` : ""}) con su nivel: léelo entero. Si ves errores que se repiten (negaciones como «no oled», piezas, otra variante, títulos válidos en B), corrige \`criterios_relevancia\` en filtrar_resultados; para casos sueltos usa sus refs (b1.17) en aceptar_ids/descartar_ids. La mediana solo es fiable cuando la A está limpia.`
+      ? `\`indice_lote\` lista ${indice.alcance === "lote completo" ? "TODO el lote" : `todos los ${indice.alcance}`} (${indice.total_anuncios} anuncios${indice.lineas_omitidas > 0 ? `, ${indice.lineas_omitidas} líneas omitidas por tamaño` : ""}) con su nivel: léelo entero. Si ves errores que se repiten (negaciones como «no oled», piezas, otra variante, títulos válidos en B), corrige \`criterios_relevancia\` en filtrar_resultados; para casos sueltos usa sus refs (b1.17) en aceptar_ids/descartar_ids. La mediana solo es fiable cuando la A está limpia.`
       : "",
     conCriterios
       ? "Filtro aplicado con tus `criterios_relevancia`: los anuncios `baja` (variante excluida, otro modelo, falta un término obligatorio, otra capacidad/talla/generación) no cuentan en la mediana ni se muestran."

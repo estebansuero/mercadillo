@@ -26,6 +26,8 @@ const LETRA_NIVEL: Record<NivelRelevancia, string> = { alta: "A", dudosa: "D", b
 const ORDEN_NIVEL: Record<NivelRelevancia, number> = { alta: 0, dudosa: 1, baja: 2 };
 
 export interface IndiceLote {
+  /** Qué anuncios cubre: el lote completo o los que pasan los filtros de filtrar_resultados. */
+  alcance: string;
   leyenda: string;
   /** Anuncios cubiertos por el índice (antes de agrupar duplicados). */
   total_anuncios: number;
@@ -163,6 +165,7 @@ export function construirIndiceLote(
   );
 
   return {
+    alcance: "lote completo",
     leyenda:
       "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto según una lista de palabras: confírmalo, +g garantía de tienda, +ue envío desde otro país UE, +fueraUE envío desde fuera de la UE con IVA/aduana, +can Canarias/Ceuta/Melilla, +mano solo venta en persona: sin envío, se paga en mano sin comisión) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | ubicación (ciudad de la tienda, provincia o país; «-» si el mercado no la da en la búsqueda, como Wallapop o Vinted; «N sitios» si el grupo está repartido) | título. Varias refs = anuncios idénticos («+84» = 84 más iguales, no listados). Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
     total_anuncios: anuncios.length,
@@ -181,13 +184,15 @@ export function construirIndiceParaLotes(
   lotes: LoteSesion[],
   opts: Pick<AnalizarMercadoOpciones, "producto" | "consultas" | "aceptados" | "excluir">,
   maxLineas: number,
+  alcance = "lote completo",
 ): IndiceLote | undefined {
   if (maxLineas <= 0) return undefined;
   const refs = referenciasDeLotes(lotes);
-  return construirIndiceLote(
+  const indice = construirIndiceLote(
     anuncios,
     (a) => refs.get(`${a.mercado}:${a.id}`) ?? `${a.mercado}:${a.id}`,
     opts,
     maxLineas,
   );
+  return indice ? { ...indice, alcance } : indice;
 }

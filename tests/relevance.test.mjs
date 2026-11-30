@@ -703,3 +703,23 @@ describe("índice: solo venta en persona", () => {
     assert.ok(indice.lineas.some((l) => l.startsWith("2 | 160 | A |")));
   });
 });
+
+describe("filtrar: orden y alcance del índice", () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-ord-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    limpiarSesion();
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("el índice de filtrar dice que cubre los anuncios filtrados", () => {
+    const lote = guardarLote([anuncio("1", "Roland TR-8S", 500), anuncio("2", "Roland TR-8S", 450)], { producto: "Roland TR-8S" });
+    const ind = construirIndiceParaLotes(lote.anuncios, [lote], { consultas: ["Roland TR-8S"] }, 100, "anuncios que pasan tus filtros");
+    assert.equal(ind.alcance, "anuncios que pasan tus filtros");
+    assert.equal(construirIndiceParaLotes(lote.anuncios, [lote], { consultas: ["Roland TR-8S"] }, 100).alcance, "lote completo");
+  });
+});

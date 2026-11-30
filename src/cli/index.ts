@@ -641,9 +641,12 @@ async function ejecutar(argv: string[]): Promise<void> {
       const porClave = new Map(
         analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
       );
-      const anunciosOrdenados = resultado.anuncios
-        .map((a) => porClave.get(`${a.mercado}:${a.id}`))
-        .filter((a): a is NonNullable<typeof a> => a !== undefined);
+      // Con --orden se respeta el orden pedido; sin él, el del análisis (relevancia y coste).
+      const anunciosOrdenados = values.orden
+        ? resultado.anuncios
+            .map((a) => porClave.get(`${a.mercado}:${a.id}`))
+            .filter((a): a is NonNullable<typeof a> => a !== undefined)
+        : analisisBase.anuncios;
       const analisisOrdenado = { ...analisisBase, anuncios: anunciosOrdenados };
       const indice = construirIndiceParaLotes(
         resultado.candidatos_indice,
@@ -655,6 +658,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           excluir,
         },
         parsearMaxIndice(values.indice, formato),
+        "anuncios que pasan tus filtros de precio, mercado, palabras o ruido (todos los niveles de relevancia)",
       );
       const revision = construirRevisionAgente(analisisOrdenado, 30, indice);
       console.log(
