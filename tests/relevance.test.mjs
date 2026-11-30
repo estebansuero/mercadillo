@@ -617,7 +617,16 @@ describe("precios: datos en lugar de veredicto", () => {
     const rev = construirRevisionAgente(a);
     const v = rev.precios_a_verificar.find((x) => x.clave === "wallapop:r0");
     assert.ok(v, "un -30 % se marca para inspeccionar");
-    assert.ok(v.motivos.some((m) => /6 anuncios exactamente a 120 €/.test(m)));
+    assert.ok(v.motivos.some((m) => /6 anuncios exactamente a 120 €, el mínimo/.test(m)));
+    // Un precio redondo repetido que no es el mínimo no se presenta como sospechoso.
+    const lista2 = [
+      anuncio("x", "Nintendo Switch OLED", 100),
+      ...Array.from({ length: 6 }, (_, i) => anuncio(`s${i}`, "Nintendo Switch OLED", 130)),
+      ...Array.from({ length: 10 }, (_, i) => anuncio(`m${i}`, "Nintendo Switch OLED", 190 + i * 5)),
+    ];
+    const rev2 = construirRevisionAgente(analizarMercado(lista2, { producto: "Nintendo Switch OLED" }));
+    const s0 = rev2.precios_a_verificar.find((x) => x.clave === "wallapop:s0");
+    assert.ok(!s0 || !s0.motivos.some((m) => /exactamente/.test(m)));
     assert.ok(!JSON.stringify(rev).includes("chollo"), "ningún veredicto de chollo");
   });
 

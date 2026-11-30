@@ -995,8 +995,10 @@ export function construirRevisionAgente(
       } else if ((a.desviacion_pct as number) <= -35) {
         motivos.push(`${posicion}: el precio no dice nada del estado; mira descripción, fotos y vendedor`);
       }
-      if (a.mismo_precio >= 5) {
-        motivos.push(`${a.mismo_precio} anuncios exactamente a ${a.precio_eur} €: puede ser el suelo del filtro de precio o un precio de reclamo`);
+      // Solo es llamativo si el precio repetido es el mínimo de la muestra (suelo del
+      // filtro o reclamo); un precio redondo repetido (600 €) es normal.
+      if (a.mismo_precio >= 5 && a.precio_eur === analisis.estadisticas.min_eur) {
+        motivos.push(`${a.mismo_precio} anuncios exactamente a ${a.precio_eur} €, el mínimo de la muestra: puede ser el suelo del filtro de precio o un precio de reclamo`);
       }
       if (hayGeneraciones && !a.generacion) {
         motivos.push("no declara generación en una muestra con varias: puede ser un modelo antiguo");
