@@ -100,6 +100,14 @@ Copia el contenido de [`skills/mercadillo/SKILL.md`](skills/mercadillo/SKILL.md)
 <details>
 <summary>Empaquetar la Skill en ZIP para Claude (Customize → Skills)</summary>
 
+**macOS / Linux:**
+
+```sh
+mkdir -p dist && (cd skills && zip -r ../dist/mercadillo-skill.zip mercadillo)
+```
+
+**Windows (PowerShell):**
+
 ```powershell
 New-Item -ItemType Directory -Path dist -Force | Out-Null
 Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo-skill.zip -Force

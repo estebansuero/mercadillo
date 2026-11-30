@@ -4,6 +4,12 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { ListingSchema } from "../dist/core/index.js";
 import * as markets from "../dist/markets/index.js";
+import {
+  argumentosNavegadorSistema,
+  candidatosNavegadorSistema,
+  directorioBasePerfilTemporal,
+  inferirNombreNavegador,
+} from "../dist/browser/system-browser.js";
 
 const {
   MAX_BYTES_POR_IMAGEN,
@@ -264,9 +270,16 @@ describe("browser/system-browser & inspect image payload guard", () => {
       resolverModoNavegador("minimizado", ["wallapop"], { platform: "linux", env: {} }),
       "headless",
     );
-    // Linux con DISPLAY -> minimizado permitido
+    // Linux con DISPLAY o WAYLAND_DISPLAY -> minimizado permitido
     assert.equal(
       resolverModoNavegador("auto", ["wallapop"], { platform: "linux", env: { DISPLAY: ":0" } }),
+      "minimizado",
+    );
+    assert.equal(
+      resolverModoNavegador("auto", ["wallapop"], {
+        platform: "linux",
+        env: { WAYLAND_DISPLAY: "wayland-0" },
+      }),
       "minimizado",
     );
     // Override MERCADILLO_NAVEGADOR_MODO en auto
@@ -284,6 +297,107 @@ describe("browser/system-browser & inspect image payload guard", () => {
         env: { MERCADILLO_NAVEGADOR_MODO: "headless" },
       }),
       "visible",
+    );
+  });
+
+  it("cubre rutas, flags y perfil temporal en Windows (sin cambios), macOS y Linux (incl. Snap/Flatpak/root)", () => {
+    // Windows: flags base exactos, sin flags de macOS ni Linux, y perfil en tmpdir
+    assert.deepEqual(argumentosNavegadorSistema({ platform: "win32", isRoot: true }), [
+      "--lang=es-ES",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+    ]);
+    assert.equal(
+      directorioBasePerfilTemporal("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", {
+        platform: "win32",
+        homedir: "C:\\Users\\demo",
+        tmpdir: "C:\\Temp",
+      }),
+      "C:\\Temp",
+    );
+
+    // macOS: ~/Applications + --use-mock-keychain + tmpdir
+    const macRutas = candidatosNavegadorSistema({
+      platform: "darwin",
+      homedir: "/Users/ana",
+    });
+    assert.ok(macRutas.includes("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+    assert.ok(
+      macRutas.includes("/Users/ana/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    );
+    assert.ok(argumentosNavegadorSistema({ platform: "darwin" }).includes("--use-mock-keychain"));
+    assert.equal(
+      argumentosNavegadorSistema({ platform: "darwin" }).includes("--password-store=basic"),
+      false,
+    );
+    assert.equal(
+      directorioBasePerfilTemporal("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", {
+        platform: "darwin",
+        homedir: "/Users/ana",
+        tmpdir: "/tmp",
+      }),
+      "/tmp",
+    );
+
+    // Linux: rutas /usr/bin, Snap, Flatpak (sistema y usuario), nombres de navegador y perfil compatible
+    const linuxRutas = candidatosNavegadorSistema({
+      platform: "linux",
+      homedir: "/home/luis",
+    });
+    assert.ok(linuxRutas.includes("/usr/bin/google-chrome"));
+    assert.ok(linuxRutas.includes("/usr/bin/microsoft-edge-stable"));
+    assert.ok(linuxRutas.includes("/snap/bin/chromium"));
+    assert.ok(linuxRutas.includes("/snap/bin/brave"));
+    assert.ok(linuxRutas.includes("/var/lib/flatpak/exports/bin/com.google.Chrome"));
+    assert.ok(
+      linuxRutas.includes("/home/luis/.local/share/flatpak/exports/bin/org.chromium.Chromium"),
+    );
+
+    assert.equal(inferirNombreNavegador("/usr/bin/microsoft-edge-stable"), "Microsoft Edge");
+    assert.equal(
+      inferirNombreNavegador("/var/lib/flatpak/exports/bin/com.microsoft.Edge"),
+      "Microsoft Edge",
+    );
+    assert.equal(
+      inferirNombreNavegador("/var/lib/flatpak/exports/bin/com.google.Chrome"),
+      "Google Chrome",
+    );
+    assert.equal(inferirNombreNavegador("/snap/bin/chromium"), "Chromium");
+    assert.equal(inferirNombreNavegador("/snap/bin/brave"), "Brave");
+
+    const linuxUserArgs = argumentosNavegadorSistema({ platform: "linux", isRoot: false });
+    assert.ok(linuxUserArgs.includes("--password-store=basic"));
+    assert.equal(linuxUserArgs.includes("--no-sandbox"), false);
+
+    const linuxRootArgs = argumentosNavegadorSistema({ platform: "linux", isRoot: true });
+    assert.ok(linuxRootArgs.includes("--password-store=basic"));
+    assert.ok(linuxRootArgs.includes("--no-sandbox"));
+    assert.ok(linuxRootArgs.includes("--disable-setuid-sandbox"));
+
+    assert.equal(
+      directorioBasePerfilTemporal("/usr/bin/google-chrome", {
+        platform: "linux",
+        homedir: "/home/luis",
+        tmpdir: "/tmp",
+      }),
+      "/tmp",
+    );
+    assert.equal(
+      directorioBasePerfilTemporal("/snap/bin/chromium", {
+        platform: "linux",
+        homedir: "/home/luis",
+        tmpdir: "/tmp",
+      }),
+      "/home/luis/snap/chromium/common",
+    );
+    assert.equal(
+      directorioBasePerfilTemporal("/var/lib/flatpak/exports/bin/com.google.Chrome", {
+        platform: "linux",
+        homedir: "/home/luis",
+        tmpdir: "/tmp",
+      }),
+      "/home/luis/.var/app/com.google.Chrome/cache",
     );
   });
 

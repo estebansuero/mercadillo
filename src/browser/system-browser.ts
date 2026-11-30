@@ -151,9 +151,14 @@ export function resolverModoNavegador(
   return requiereMinimizado ? "minimizado" : "headless";
 }
 
-function inferirNombreNavegador(ruta: string): string {
+export function inferirNombreNavegador(ruta: string): string {
   const lower = ruta.toLowerCase();
-  if (lower.includes("msedge") || lower.includes("microsoft edge")) {
+  if (
+    lower.includes("msedge") ||
+    lower.includes("microsoft edge") ||
+    lower.includes("microsoft-edge") ||
+    lower.includes("microsoft.edge")
+  ) {
     return "Microsoft Edge";
   }
   if (lower.includes("brave")) return "Brave";
@@ -162,13 +167,18 @@ function inferirNombreNavegador(ruta: string): string {
   return path.basename(ruta);
 }
 
-function candidatosNavegadorSistema(): string[] {
-  const plataforma = process.platform;
+export function candidatosNavegadorSistema(opciones?: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  homedir?: string;
+}): string[] {
+  const plataforma = opciones?.platform ?? process.platform;
+  const env = opciones?.env ?? process.env;
   if (plataforma === "win32") {
-    const localAppData = process.env.LOCALAPPDATA ?? "";
-    const programFiles = process.env.PROGRAMFILES ?? "C:\\Program Files";
+    const localAppData = env.LOCALAPPDATA ?? "";
+    const programFiles = env.PROGRAMFILES ?? "C:\\Program Files";
     const programFilesX86 =
-      process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
+      env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
     return [
       path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
       path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
@@ -199,24 +209,116 @@ function candidatosNavegadorSistema(): string[] {
     ].filter(Boolean);
   }
 
+  const home = (opciones?.homedir ?? os.homedir()).replace(/\/$/, "");
+
   if (plataforma === "darwin") {
+    const apps = [
+      "Google Chrome.app/Contents/MacOS/Google Chrome",
+      "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "Chromium.app/Contents/MacOS/Chromium",
+      "Brave Browser.app/Contents/MacOS/Brave Browser",
+    ];
     return [
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-      "/Applications/Chromium.app/Contents/MacOS/Chromium",
-      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      ...apps.map((app) => `/Applications/${app}`),
+      ...(home ? apps.map((app) => `${home}/Applications/${app}`) : []),
     ];
   }
 
-  return [
+  const rutas = [
     "/usr/bin/google-chrome",
     "/usr/bin/google-chrome-stable",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/microsoft-edge",
+    "/usr/bin/microsoft-edge-stable",
     "/usr/bin/brave-browser",
+    "/usr/bin/brave-browser-stable",
     "/snap/bin/chromium",
+    "/snap/bin/brave",
+    "/var/lib/flatpak/exports/bin/com.google.Chrome",
+    "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
+    "/var/lib/flatpak/exports/bin/com.microsoft.Edge",
+    "/var/lib/flatpak/exports/bin/com.brave.Browser",
   ];
+  if (home) {
+    rutas.push(
+      `${home}/.local/share/flatpak/exports/bin/com.google.Chrome`,
+      `${home}/.local/share/flatpak/exports/bin/org.chromium.Chromium`,
+      `${home}/.local/share/flatpak/exports/bin/com.microsoft.Edge`,
+      `${home}/.local/share/flatpak/exports/bin/com.brave.Browser`,
+    );
+  }
+  return rutas;
+}
+
+/**
+ * Flags base de Chromium adaptados al sistema operativo:
+ * - Windows: sin cambios (flags estándar).
+ * - macOS: añade `--use-mock-keychain` para evitar el popup del Llavero en perfiles efímeros.
+ * - Linux: añade `--password-store=basic` (evita popups de Keyring/KWallet) y `--no-sandbox`
+ *   solo cuando corre como `root` (p. ej. contenedores Docker).
+ */
+export function argumentosNavegadorSistema(opciones?: {
+  platform?: NodeJS.Platform;
+  isRoot?: boolean;
+}): string[] {
+  const plataforma = opciones?.platform ?? process.platform;
+  const args = [
+    "--lang=es-ES",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+  ];
+
+  if (plataforma === "darwin") {
+    args.push("--use-mock-keychain");
+  } else if (plataforma === "linux") {
+    args.push("--password-store=basic");
+    const isRoot =
+      opciones?.isRoot ??
+      (typeof process.getuid === "function" && process.getuid() === 0);
+    if (isRoot) {
+      args.push("--no-sandbox", "--disable-setuid-sandbox");
+    }
+  }
+
+  return args;
+}
+
+/**
+ * Elige dónde crear el perfil temporal `--user-data-dir`:
+ * - En Windows, macOS y Linux nativo: `os.tmpdir()`.
+ * - En Linux con Snap (`/snap/bin/<app>`) o Flatpak (`.../flatpak/exports/bin/<appId>`):
+ *   usa un directorio accesible desde el sandbox del paquete, ya que `/tmp` del host está aislado.
+ */
+export function directorioBasePerfilTemporal(
+  ejecutable: string,
+  opciones?: {
+    platform?: NodeJS.Platform;
+    homedir?: string;
+    tmpdir?: string;
+  },
+): string {
+  const plataforma = opciones?.platform ?? process.platform;
+  const tmpdir = opciones?.tmpdir ?? os.tmpdir();
+  if (plataforma !== "linux") return tmpdir;
+
+  const home = (opciones?.homedir ?? os.homedir()).replace(/\/$/, "");
+  if (!home) return tmpdir;
+
+  const snapMatch = ejecutable.match(/^\/snap\/bin\/([A-Za-z0-9_.-]+)$/);
+  if (snapMatch?.[1]) {
+    return `${home}/snap/${snapMatch[1]}/common`;
+  }
+
+  const flatpakMatch = ejecutable.match(
+    /\/flatpak\/exports\/bin\/([A-Za-z0-9_.-]+)$/,
+  );
+  if (flatpakMatch?.[1]) {
+    return `${home}/.var/app/${flatpakMatch[1]}/cache`;
+  }
+
+  return tmpdir;
 }
 
 /**
@@ -440,6 +542,10 @@ async function lanzarSinVentana(
         () => reject(new Error("Chrome no expuso el endpoint de DevTools a tiempo.")),
         15_000,
       );
+      proceso.once("error", (err) => {
+        clearTimeout(temporizador);
+        reject(err);
+      });
       proceso.once("exit", (code) => {
         clearTimeout(temporizador);
         reject(new Error(`Chrome terminó al arrancar (código ${code}).`));
@@ -460,7 +566,11 @@ async function lanzarSinVentana(
     navegadoresSinVentana.add(browser);
     return { browser, proceso };
   } catch (err) {
-    proceso.kill();
+    try {
+      proceso.kill();
+    } catch {
+      // El proceso puede no haber llegado a iniciarse (p. ej. EACCES)
+    }
     throw err;
   }
 }
@@ -470,12 +580,38 @@ async function nuevaPagina(browser: Browser): Promise<Page> {
   if (!navegadoresSinVentana.has(browser)) return browser.newPage();
   const sesion = await browser.target().createCDPSession();
   try {
-    const { targetId } = (await sesion.send("Target.createTarget", {
-      url: "about:blank",
-      newWindow: true,
-      background: true,
-      windowState: "minimized",
-    } as never)) as { targetId: string };
+    let targetId: string;
+    try {
+      ({ targetId } = (await sesion.send("Target.createTarget", {
+        url: "about:blank",
+        newWindow: true,
+        background: true,
+        windowState: "minimized",
+      } as never)) as { targetId: string });
+    } catch {
+      // Versiones antiguas de Chromium o compositores (p. ej. Wayland/macOS) que no admiten
+      // `windowState` en Target.createTarget: reintenta sin ese campo y minimiza por CDP.
+      try {
+        ({ targetId } = (await sesion.send("Target.createTarget", {
+          url: "about:blank",
+          newWindow: true,
+          background: true,
+        } as never)) as { targetId: string });
+        try {
+          const { windowId } = (await sesion.send("Browser.getWindowForTarget", {
+            targetId,
+          })) as { windowId: number };
+          await sesion.send("Browser.setWindowBounds", {
+            windowId,
+            bounds: { windowState: "minimized" },
+          });
+        } catch {
+          // Si el gestor de ventanas ignora la minimización (p. ej. Wayland), seguimos igualmente.
+        }
+      } catch {
+        return browser.newPage();
+      }
+    }
     const target = await browser.waitForTarget(
       (t) => (t as unknown as { _targetId?: string })._targetId === targetId,
       { timeout: 10_000 },
@@ -488,9 +624,22 @@ async function nuevaPagina(browser: Browser): Promise<Page> {
   }
 }
 
+function crearDirectorioPerfilTemporal(ejecutable: string): string {
+  const baseDir = directorioBasePerfilTemporal(ejecutable);
+  if (baseDir !== os.tmpdir()) {
+    try {
+      fs.mkdirSync(baseDir, { recursive: true });
+      return fs.mkdtempSync(path.join(baseDir, "mercadillo-browser-"));
+    } catch {
+      // Si no se puede crear en el directorio del paquete, cae a os.tmpdir().
+    }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-browser-"));
+}
+
 /**
  * Ejecuta una función con una instancia efímera y aislada del navegador local
- * del sistema (perfil temporal limpio en `os.tmpdir()` que se elimina al cerrar).
+ * del sistema (perfil temporal limpio que se elimina al cerrar).
  * - `minimizado`: Chrome con interfaz real pero sin ventanas visibles ni robo de foco.
  * - `visible`: ventana normal (depuración).
  * - Si el lanzamiento con interfaz falla (p. ej. servidor sin GUI), cae a `headless`.
@@ -506,16 +655,8 @@ export async function conNavegadorSistema<T>(
     );
   }
 
-  const userDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), "mercadillo-browser-"),
-  );
-
-  const baseArgs = [
-    "--lang=es-ES",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-extensions",
-  ];
+  const userDataDir = crearDirectorioPerfilTemporal(info.ejecutable);
+  const baseArgs = argumentosNavegadorSistema();
 
   let browser: Browser;
   let proceso: ChildProcess | null = null;
@@ -557,8 +698,17 @@ export async function conNavegadorSistema<T>(
   } finally {
     await cerrarNavegadorOrdenado(browser);
     if (proceso && proceso.exitCode === null) {
-      await new Promise((r) => setTimeout(r, 300));
-      if (proceso.exitCode === null) proceso.kill();
+      await Promise.race([
+        new Promise<void>((r) => proceso!.once("exit", () => r())),
+        new Promise<void>((r) => setTimeout(r, 1_500)),
+      ]);
+      if (proceso.exitCode === null) {
+        try {
+          proceso.kill();
+        } catch {
+          // Ya terminó
+        }
+      }
     }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
