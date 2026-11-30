@@ -1,0 +1,74 @@
+name: Publicar en npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Comprobar versiones sincronizadas
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const files = [
+              "plugin.json",
+              ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
+            ];
+            for (const f of files) {
+              const data = JSON.parse(fs.readFileSync(f, "utf8"));
+              const v = data.version ?? data.plugins?.[0]?.version;
+              if (v !== pkg) {
+                console.error(`Versión desincronizada en ${f}: ${v} !== ${pkg}`);
+                process.exit(1);
+              }
+            }
+            const tag = process.env.RELEASE_TAG;
+            if (tag && tag !== `v${pkg}`) {
+              console.error(`El tag del Release (${tag}) no coincide con package.json (v${pkg})`);
+              process.exit(1);
+            }
+            console.log(`Versiones sincronizadas: v${pkg}`);
+          '
+
+      - name: Comprobar tipos
+        run: npm run typecheck
+
+      - name: Actualizar npm para Trusted Publishing (OIDC)
+        run: npm install -g npm@latest
+
+      - name: Publicar en npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "mercadillo@${VERSION}" version >/dev/null 2>&1; then
+            echo "mercadillo@${VERSION} ya está publicada en npm; se omite la publicación."
+            exit 0
+          fi
+          if [ -n "$NPM_TOKEN" ]; then
+            npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          fi
+          npm publish --provenance --access public

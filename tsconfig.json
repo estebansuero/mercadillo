@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "rootDir": "src",
     "outDir": "dist",
+    "newLine": "lf",
     "strict": true,
     "declaration": true,
     "declarationMap": true,

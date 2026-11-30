@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mercadillo": {
-      "command": "mercadillo",
-      "args": ["mcp"]
+      "command": "npx",
+      "args": ["-y", "mercadillo@latest", "mcp"]
     }
   }
 }

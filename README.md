@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/estebansuero/mercadillo/stargazers"><img src="https://img.shields.io/github/stars/estebansuero/mercadillo?style=flat&logo=github&label=Estrellas" alt="GitHub stars" height="20"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue.svg" alt="Licencia MIT" height="20"></a>&nbsp;<img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg" alt="Node.js 22+" height="20">
+  <a href="https://www.npmjs.com/package/mercadillo"><img src="https://img.shields.io/npm/v/mercadillo?style=flat&logo=npm&label=npm" alt="npm version" height="20"></a>&nbsp;<a href="https://github.com/estebansuero/mercadillo/stargazers"><img src="https://img.shields.io/github/stars/estebansuero/mercadillo?style=flat&logo=github&label=Estrellas" alt="GitHub stars" height="20"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue.svg" alt="Licencia MIT" height="20"></a>&nbsp;<img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg" alt="Node.js 22+" height="20">
 </p>
 
 ---
@@ -34,39 +34,38 @@ Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, 
 
 Si usas **Claude Code, Cursor, Windsurf, Codex o Antigravity**, copia y pega este mensaje en tu chat:
 
-> Instala Mercadillo como plugin desde `https://github.com/estebansuero/mercadillo` (con `npm install -g github:estebansuero/mercadillo` y su skill + servidor MCP `mercadillo mcp`) para poder usar `/mercadillo`, y ejecuta `mercadillo doctor` para comprobar que todo funciona.
+> Instala Mercadillo desde `https://github.com/estebansuero/mercadillo` (MCP `npx -y mercadillo@latest mcp` + skill `/mercadillo`) y comprueba que funciona con `npx -y mercadillo@latest doctor`.
 
-### Opción 2 — En 2 comandos desde la terminal
+### Opción 2 — Conectar el MCP directamente *(siempre actualizado)*
 
-Instala Mercadillo globalmente (compila automáticamente al instalarse):
+No hace falta compilar ni instalar nada globalmente: `npx` descarga y mantiene el servidor MCP al día automáticamente.
 
-```sh
-npm install -g github:estebansuero/mercadillo
-```
-
-Comprueba que tu entorno está listo:
-
-```sh
-mercadillo doctor --format markdown
-```
-
-Ahora conéctalo a tu cliente MCP:
-
-- **Claude Code:**
+- **Claude Code** *(plugin completo con Skill + MCP)*:
   ```sh
-  claude mcp add mercadillo -- mercadillo mcp
+  /plugin marketplace add estebansuero/mercadillo
+  /plugin install mercadillo@mercadillo
   ```
-- **Claude Desktop, Cursor, Windsurf, Antigravity o VS Code** (en tu archivo de configuración MCP):
+  *(Si prefieres solo el servidor MCP: `claude mcp add mercadillo -- npx -y mercadillo@latest mcp`)*
+
+- **Claude Desktop, Cursor, Windsurf, Antigravity o VS Code** *(en tu archivo de configuración MCP)*:
   ```json
   {
     "mcpServers": {
       "mercadillo": {
-        "command": "mercadillo",
-        "args": ["mcp"]
+        "command": "npx",
+        "args": ["-y", "mercadillo@latest", "mcp"]
       }
     }
   }
   ```
+
+Comprueba que tu entorno está listo:
+
+```sh
+npx -y mercadillo@latest doctor --format markdown
+```
+
+*(Si prefieres tener el comando `mercadillo` instalado globalmente para usar la CLI a diario, ejecuta `npm install -g mercadillo` — y para actualizarlo más adelante, `npm install -g mercadillo@latest`.)*
 
 <details>
 <summary><strong>¿Prefieres clonar el repositorio sin instalación global?</strong></summary>

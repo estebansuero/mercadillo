@@ -1,11 +1,33 @@
 {
   "name": "mercadillo",
   "version": "0.2.0",
-  "private": true,
   "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
-  "repository": "https://github.com/estebansuero/mercadillo",
+  "author": {
+    "name": "estebansuero",
+    "url": "https://github.com/estebansuero"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/estebansuero/mercadillo.git"
+  },
+  "bugs": {
+    "url": "https://github.com/estebansuero/mercadillo/issues"
+  },
   "homepage": "https://github.com/estebansuero/mercadillo#readme",
   "license": "MIT",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "segunda-mano",
+    "wallapop",
+    "vinted",
+    "ebay",
+    "cash-converters",
+    "milanuncios",
+    "espana",
+    "cli",
+    "ai-agent"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -13,9 +35,19 @@
   "bin": {
     "mercadillo": "./dist/cli/index.js"
   },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
     "prepare": "npm run build",
+    "prepublishOnly": "npm test",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test \"tests/*.test.mjs\""
   },
