@@ -552,10 +552,12 @@ export function evaluarAnuncio(
   const aceptado = estaAceptado(anuncio, opts.aceptados);
   const ruido = detectarRuido(anuncio.titulo, opts.producto, opts.excluir);
   if (aceptado) {
+    // El agente confirmó que ES el producto: su decisión también anula el detector
+    // de accesorios («Cuerpo Sony A7 III» no es un accesorio de la cámara).
     return {
       relevancia: "alta",
       motivos_relevancia: ["confirmado por el agente"],
-      ruido,
+      ruido: { es_ruido: false, motivos: [] },
       aceptado,
     };
   }

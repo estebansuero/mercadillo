@@ -584,3 +584,20 @@ describe("índice compacto del lote (el agente ve todo)", () => {
     assert.equal(construirIndiceParaLotes(lote.anuncios, [lote], opts, 0), undefined);
   });
 });
+
+describe("la decisión del agente manda sobre el detector de accesorios", () => {
+  it("aceptar un anuncio anula su marca de posible ruido", () => {
+    const anuncios = [
+      anuncio("1", "Cuerpo Sony A7 III", 700),
+      anuncio("2", "Sony A7 III", 750),
+      anuncio("3", "Sony A7 III", 800),
+      anuncio("4", "Sony A7 III", 850),
+    ];
+    const opts = { producto: "Sony A7 III", consultas: ["Sony A7 III"] };
+    const sin = analizarMercado(anuncios, opts);
+    assert.equal(sin.anuncios.find((a) => a.id === "1").posible_ruido, true);
+    const con = analizarMercado(anuncios, { ...opts, aceptados: new Set(["wallapop:1"]) });
+    assert.equal(con.anuncios.find((a) => a.id === "1").posible_ruido, false);
+    assert.equal(con.estadisticas.muestra_valida, 4);
+  });
+});
