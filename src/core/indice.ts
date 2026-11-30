@@ -1,0 +1,156 @@
+/**
+ * Índice compacto del lote completo para el agente (LLM).
+ *
+ * El filtro de relevancia decide qué entra en la mediana, pero el agente debe
+ * poder ver TODO lo que vio el filtro para detectar sus errores (falsos
+ * positivos dentro de `alta` y falsos negativos dentro de `baja`). Cada línea
+ * ocupa ~15-25 tokens: `ref | precio | nivel | mercado | título`.
+ */
+
+import type { Listing, Mercado } from "./schema.js";
+import { evaluarAnuncio, type AnalizarMercadoOpciones } from "./scoring.js";
+import { referenciasDeLotes, type LoteSesion } from "./session.js";
+import type { NivelRelevancia } from "./relevance.js";
+
+export const MAX_INDICE_DEFECTO = 600;
+
+const CODIGO_MERCADO: Record<Mercado, string> = {
+  wallapop: "wa",
+  vinted: "vi",
+  milanuncios: "mi",
+  ebay: "eb",
+  cashconverters: "cc",
+};
+
+const LETRA_NIVEL: Record<NivelRelevancia, string> = { alta: "A", dudosa: "D", baja: "B" };
+const ORDEN_NIVEL: Record<NivelRelevancia, number> = { alta: 0, dudosa: 1, baja: 2 };
+
+export interface IndiceLote {
+  leyenda: string;
+  /** Anuncios cubiertos por el índice (antes de agrupar duplicados). */
+  total_anuncios: number;
+  por_nivel: Record<NivelRelevancia, number>;
+  lineas: string[];
+  /** Líneas omitidas por `max_lineas` (muestreo uniforme por precio dentro de cada nivel). */
+  lineas_omitidas: number;
+}
+
+interface Fila {
+  refs: string[];
+  precio: number | null;
+  nivel: NivelRelevancia;
+  marcas: string;
+  mercado: Mercado;
+  titulo: string;
+}
+
+function formatearPrecio(p: number | null): string {
+  if (p === null) return "?";
+  return Number.isInteger(p) ? String(p) : p.toFixed(2);
+}
+
+function limpiarTitulo(titulo: string): string {
+  const t = titulo.replace(/[\s|]+/g, " ").trim();
+  return t.length > 100 ? `${t.slice(0, 99)}…` : t;
+}
+
+/** Elige `n` elementos repartidos uniformemente (incluye primero y último). */
+function muestreoUniforme<T>(lista: T[], n: number): T[] {
+  if (n >= lista.length) return lista;
+  if (n <= 0) return [];
+  if (n === 1) return [lista[0]];
+  const salida: T[] = [];
+  const paso = (lista.length - 1) / (n - 1);
+  for (let i = 0; i < n; i++) salida.push(lista[Math.round(i * paso)]);
+  return salida;
+}
+
+/**
+ * Construye el índice. `refDe` da la referencia corta del anuncio (`b1.17`),
+ * que el agente puede usar en `aceptar_ids`, `descartar_ids` e `inspeccionar_anuncio`.
+ */
+export function construirIndiceLote(
+  anuncios: Listing[],
+  refDe: (anuncio: Listing) => string,
+  opts: Pick<AnalizarMercadoOpciones, "producto" | "consultas" | "aceptados" | "excluir">,
+  maxLineas = MAX_INDICE_DEFECTO,
+): IndiceLote {
+  const por_nivel: Record<NivelRelevancia, number> = { alta: 0, dudosa: 0, baja: 0 };
+  const grupos = new Map<string, Fila>();
+
+  for (const anuncio of anuncios) {
+    const ev = evaluarAnuncio(anuncio, opts);
+    por_nivel[ev.relevancia] += 1;
+    const marcas = `${LETRA_NIVEL[ev.relevancia]}${ev.aceptado ? "+ok" : ""}${ev.ruido.es_ruido ? "+r" : ""}`;
+    const titulo = limpiarTitulo(anuncio.titulo);
+    const clave = [anuncio.mercado, anuncio.precio_eur, marcas, titulo.toLowerCase()].join("\u0000");
+    const existente = grupos.get(clave);
+    if (existente) {
+      existente.refs.push(refDe(anuncio));
+    } else {
+      grupos.set(clave, {
+        refs: [refDe(anuncio)],
+        precio: anuncio.precio_eur,
+        nivel: ev.relevancia,
+        marcas,
+        mercado: anuncio.mercado,
+        titulo,
+      });
+    }
+  }
+
+  const filas = Array.from(grupos.values()).sort(
+    (a, b) =>
+      ORDEN_NIVEL[a.nivel] - ORDEN_NIVEL[b.nivel] ||
+      (a.precio ?? Infinity) - (b.precio ?? Infinity),
+  );
+
+  let seleccion = filas;
+  let lineas_omitidas = 0;
+  if (maxLineas >= 0 && filas.length > maxLineas) {
+    // Reparto proporcional por nivel (mínimo 1 si hay filas) y muestreo uniforme
+    // por precio: el agente ve los extremos y el centro de cada nivel.
+    const porNivel = (["alta", "dudosa", "baja"] as const).map((n) =>
+      filas.filter((f) => f.nivel === n),
+    );
+    const cupos = porNivel.map((g) =>
+      g.length === 0 ? 0 : Math.max(1, Math.floor((g.length / filas.length) * maxLineas)),
+    );
+    seleccion = porNivel.flatMap((g, i) => muestreoUniforme(g, cupos[i]));
+    lineas_omitidas = filas.length - seleccion.length;
+  }
+
+  const lineas = seleccion.map(
+    (f) =>
+      `${f.refs.join(",")} | ${formatearPrecio(f.precio)} | ${f.marcas} | ${CODIGO_MERCADO[f.mercado]} | ${f.titulo}`,
+  );
+
+  return {
+    leyenda:
+      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | título. Varias refs = anuncios idénticos. Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
+    total_anuncios: anuncios.length,
+    por_nivel,
+    lineas,
+    lineas_omitidas,
+  };
+}
+
+/**
+ * Índice de anuncios que proceden de lotes de sesión (refs `bN.i`); los que no
+ * estén en ningún lote usan `mercado:id`. Devuelve `undefined` si `maxLineas` es 0.
+ */
+export function construirIndiceParaLotes(
+  anuncios: Listing[],
+  lotes: LoteSesion[],
+  opts: Pick<AnalizarMercadoOpciones, "producto" | "consultas" | "aceptados" | "excluir">,
+  maxLineas: number,
+): IndiceLote | undefined {
+  if (maxLineas <= 0) return undefined;
+  const refs = referenciasDeLotes(lotes);
+  return construirIndiceLote(
+    anuncios,
+    (a) => refs.get(`${a.mercado}:${a.id}`) ?? `${a.mercado}:${a.id}`,
+    opts,
+    maxLineas,
+  );
+}

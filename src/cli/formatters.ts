@@ -177,6 +177,19 @@ export function formatearRevision(revision: RevisionAgente | undefined): string[
       );
     }
   }
+  if (revision.indice_lote) {
+    const ind = revision.indice_lote;
+    lineas.push(
+      "",
+      `_Índice del lote completo (${ind.total_anuncios} anuncios: ${ind.por_nivel.alta} A, ${ind.por_nivel.dudosa} D, ${ind.por_nivel.baja} B${ind.lineas_omitidas > 0 ? `; ${ind.lineas_omitidas} líneas omitidas por tamaño` : ""}). ${ind.leyenda}_`,
+      "",
+      "```",
+      ...ind.lineas,
+      "```",
+    );
+    // Con el índice, la muestra de descartados es redundante.
+    return lineas;
+  }
   if (revision.muestra_no_relevantes.length > 0) {
     lineas.push("", "_Muestra de descartados por el filtro (recupera con `aceptar_ids` si alguno sí es):_");
     for (const d of revision.muestra_no_relevantes.slice(0, 6)) {

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   analizarMercado,
   compararAnuncios,
+  construirIndiceLote,
+  construirIndiceParaLotes,
   construirRevisionAgente,
   deducirOrigen,
   detectarRuido,
@@ -15,6 +17,7 @@ import {
   guardarLote,
   limpiarSesion,
   ListingSchema,
+  resolverReferencia,
 } from "../dist/core/index.js";
 import {
   construirTareas,
@@ -496,5 +499,88 @@ describe("sesión: criterios_relevancia en lotes y filtrar", () => {
       criterios_relevancia: { palabras_clave: ["switch"], variantes_excluidas: ["lite"] },
     });
     assert.deepEqual(sustituidos.anuncios.map((a) => a.id).sort(), ["1", "3"]);
+  });
+});
+
+describe("índice compacto del lote (el agente ve todo)", () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-ind-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    limpiarSesion();
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const loteSwitch = () =>
+    guardarLote(
+      [
+        anuncio("1", "Nintendo Switch OLED", 250),
+        anuncio("2", "vendo switch 1 no oled", 120),
+        anuncio("3", "Nintendo Switch Lite", 110),
+        anuncio("4", "Nintendo Switch OLED", 250),
+        anuncio("5", "Funda Nintendo Switch OLED", 15),
+      ],
+      { producto: "Nintendo Switch OLED" },
+    );
+
+  it("lista todos los niveles con refs cortas, agrupa idénticos y ordena A → D → B", () => {
+    const lote = loteSwitch();
+    const indice = construirIndiceParaLotes(
+      lote.anuncios,
+      [lote],
+      { producto: "Nintendo Switch OLED", consultas: ["Nintendo Switch OLED"] },
+      600,
+    );
+    assert.equal(indice.total_anuncios, 5);
+    assert.deepEqual(indice.por_nivel, { alta: 4, dudosa: 0, baja: 1 });
+    assert.equal(indice.lineas.length, 4, "los dos «Nintendo Switch OLED» a 250 € van en una línea");
+    assert.ok(indice.lineas.includes("b1.0,b1.3 | 250 | A | wa | Nintendo Switch OLED"));
+    assert.ok(indice.lineas.some((l) => l.startsWith("b1.4 | 15 | A+r |")), "marca posible accesorio");
+    assert.match(indice.lineas.at(-1), /^b1\.2 \| 110 \| B \|/);
+  });
+
+  it("recorta por tamaño muestreando cada nivel sin perderlo", () => {
+    const anuncios = Array.from({ length: 50 }, (_, i) =>
+      anuncio(String(i), i < 45 ? `Roland TR-8S unidad ${i}` : `Roland TR-8 ${i}`, 300 + i),
+    );
+    const indice = construirIndiceLote(anuncios, (a) => a.id, { consultas: ["Roland TR-8S"] }, 10);
+    assert.equal(indice.lineas.length + indice.lineas_omitidas, 50);
+    assert.ok(indice.lineas.length <= 10);
+    assert.ok(indice.lineas.some((l) => l.includes("| B |")), "la B sigue representada");
+    assert.ok(indice.lineas[0].startsWith("0 |"), "incluye el más barato de la A");
+  });
+
+  it("las refs funcionan en aceptar_ids/descartar_ids e inspeccionar", async () => {
+    const lote = loteSwitch();
+    assert.equal(resolverReferencia(`${lote.id}.1`).titulo, "vendo switch 1 no oled");
+    assert.equal(resolverReferencia("b99.0"), null);
+
+    const r = filtrarLotes({
+      busqueda_ids: [lote.id],
+      aceptar_ids: [`${lote.id}.2`],
+      descartar_ids: [`${lote.id}.1`],
+    });
+    const ids = r.anuncios.map((a) => a.id).sort();
+    assert.ok(ids.includes("3"), "la Lite aceptada por ref entra");
+    assert.ok(!ids.includes("2"), "el «no oled» descartado por ref sale");
+    assert.ok(r.candidatos_indice.some((a) => a.id === "3"));
+
+    const { inspeccionarAnuncio } = await import("../dist/markets/index.js");
+    const ins = await inspeccionarAnuncio({ url: "b99.0" });
+    assert.equal(ins.estado, "error");
+    assert.match(ins.error, /no está en la sesión/);
+  });
+
+  it("revision_agente incluye el índice y pide leerlo", () => {
+    const lote = loteSwitch();
+    const opts = { producto: "Nintendo Switch OLED", consultas: ["Nintendo Switch OLED"] };
+    const indice = construirIndiceParaLotes(lote.anuncios, [lote], opts, 600);
+    const rev = construirRevisionAgente(analizarMercado(lote.anuncios, opts), 30, indice);
+    assert.equal(rev.indice_lote, indice);
+    assert.match(rev.instrucciones, /indice_lote/);
+    assert.equal(construirIndiceParaLotes(lote.anuncios, [lote], opts, 0), undefined);
   });
 });

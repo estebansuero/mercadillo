@@ -8,7 +8,9 @@ import {
   analizarMercado,
   construirRevisionAgente,
   consultasDeLotes,
+  construirIndiceParaLotes,
   CriteriosRelevanciaSchema,
+  MAX_INDICE_DEFECTO,
   NIVELES_RELEVANCIA,
   obtenerAceptados,
   ProfundidadSchema,
@@ -82,7 +84,7 @@ const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MC
 Uso
   mercadillo preparar "producto" [filtros] [--format json|markdown]
   mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--criterios JSON] [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
-  mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo inspeccionar <url|ref> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
   mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--max-resultados N] [--format json|markdown]
   mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
@@ -101,6 +103,7 @@ Filtros de búsqueda (preparar, buscar)
   --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
   --profundidad P      auto (por defecto: pagina mientras aparezcan anuncios relevantes y para sola) | maxima (agota todas las páginas y pasadas)
   --alt "consulta"     Consulta alternativa (traducción/sinónimo) para Vinted; repetible (máx. 4)
+  --indice N           Líneas del índice compacto de TODO el lote en revision_agente (por defecto 600 en JSON, 0 en markdown)
   --criterios JSON     Reglas de relevancia explícitas (sustituyen al análisis automático), p. ej.
                        '{"modelos":["x100v"],"variantes_excluidas":["x100vi","x100f"]}'
   --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)
@@ -112,7 +115,8 @@ Filtro de relevancia en 2 capas
      capacidad o talla distinta). Los «baja» no entran en la mediana ni se etiquetan como chollo.
      Con --criterios se aplican tus reglas (modelos, palabras_clave, obligatorias, variantes_excluidas,
      marcas, capacidad, talla, generacion) en vez de analizar la consulta automáticamente.
-  2. Revisión del agente: lee los dudosos y usa "filtrar --aceptar" / "--descartar".
+  2. Revisión del agente: lee el índice del lote (refs b1.17) y los dudosos, y usa "filtrar --criterios",
+     "--aceptar" / "--descartar" (acepta refs). "inspeccionar b1.17" abre la ficha de una ref.
 
 Arquitectura (5 de 5 mercados en vivo sin API keys)
   - HTTP directo gratuito: Milanuncios y Cash Converters.
@@ -147,6 +151,13 @@ function parsearLista(valores: string[] | undefined): string[] | undefined {
     .map((s) => s.trim())
     .filter(Boolean);
   return items.length > 0 ? Array.from(new Set(items)) : undefined;
+}
+
+/** Líneas del índice compacto: por defecto completo en JSON (agentes) y desactivado en markdown. */
+function parsearMaxIndice(valor: string | undefined, formato: FormatoSalida): number {
+  const n = parsearNumero(valor, "indice", true);
+  if (n !== undefined) return Math.min(n, 2000);
+  return formato === "json" ? MAX_INDICE_DEFECTO : 0;
 }
 
 function parsearCriterios(valor: string | undefined): CriteriosRelevancia | undefined {
@@ -327,6 +338,7 @@ function parsearConsultaComun(
             alt: { type: "string", multiple: true },
             criterios: { type: "string" },
             "max-resultados": { type: "string" },
+          indice: { type: "string" },
           }
         : {}),
     },
@@ -387,6 +399,10 @@ function parsearConsultaComun(
     sinRuido: Boolean(values["sin-ruido"]),
     maxResultados:
       parsearNumero(values["max-resultados"] as string | undefined, "max-resultados", true) ?? 40,
+    maxIndice: parsearMaxIndice(
+      values.indice as string | undefined,
+      parsearFormato(values.format as string | undefined),
+    ),
   };
 }
 
@@ -433,7 +449,7 @@ async function ejecutar(argv: string[]): Promise<void> {
     }
 
     case "buscar": {
-      const { query, formato, modalidad, sinRuido, maxResultados } = parsearConsultaComun(
+      const { query, formato, modalidad, sinRuido, maxResultados, maxIndice } = parsearConsultaComun(
         args,
         {
           limite: true,
@@ -459,7 +475,18 @@ async function ejecutar(argv: string[]): Promise<void> {
         excluir_ruido: sinRuido,
         modalidad,
       });
-      const revision = construirRevisionAgente(analisisCompleto);
+      const indice = construirIndiceParaLotes(
+        lote.anuncios,
+        [lote],
+        {
+          producto: query.producto,
+          consultas: resultado.consultas,
+          aceptados: obtenerAceptados(),
+          excluir: query.excluir,
+        },
+        maxIndice,
+      );
+      const revision = construirRevisionAgente(analisisCompleto, 30, indice);
       const analisis = recortar(analisisCompleto, maxResultados);
       console.log(
         formatearBusqueda(
@@ -507,7 +534,7 @@ async function ejecutar(argv: string[]): Promise<void> {
 
       if (positionals.length !== 1) {
         throw new Error(
-          "Uso: mercadillo inspeccionar <url> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]",
+          "Uso: mercadillo inspeccionar <url|ref> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]",
         );
       }
 
@@ -556,6 +583,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           descartar: { type: "string", multiple: true },
           "solo-ue": { type: "boolean" },
           "max-resultados": { type: "string" },
+          indice: { type: "string" },
           orden: { type: "string" },
           modalidad: { type: "string" },
           format: { type: "string" },
@@ -617,7 +645,18 @@ async function ejecutar(argv: string[]): Promise<void> {
         .map((a) => porClave.get(`${a.mercado}:${a.id}`))
         .filter((a): a is NonNullable<typeof a> => a !== undefined);
       const analisisOrdenado = { ...analisisBase, anuncios: anunciosOrdenados };
-      const revision = construirRevisionAgente(analisisOrdenado);
+      const indice = construirIndiceParaLotes(
+        resultado.candidatos_indice,
+        obtenerLotes(resultado.busqueda_ids).lotes,
+        {
+          producto: resultado.producto ?? undefined,
+          consultas: resultado.consultas,
+          aceptados: obtenerAceptados(),
+          excluir,
+        },
+        parsearMaxIndice(values.indice, formato),
+      );
+      const revision = construirRevisionAgente(analisisOrdenado, 30, indice);
       console.log(
         formatearFiltrado(resultado, recortar(analisisOrdenado, maxResultados), formato, revision),
       );
@@ -635,6 +674,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           excluir: { type: "string", multiple: true },
           aceptar: { type: "string", multiple: true },
           "max-resultados": { type: "string" },
+          indice: { type: "string" },
           producto: { type: "string" },
           criterios: { type: "string" },
           format: { type: "string" },
@@ -647,6 +687,7 @@ async function ejecutar(argv: string[]): Promise<void> {
       const aceptarIds = parsearLista(values.aceptar);
       if (aceptarIds) aceptarAnuncios(aceptarIds);
       let consultasLotes: ConsultaRelevancia[] = [];
+      let lotesUsados: ReturnType<typeof obtenerLotes>["lotes"] = [];
       const modalidadFlag = values.modalidad
         ? parsearModalidad(values.modalidad)
         : undefined;
@@ -682,6 +723,7 @@ async function ejecutar(argv: string[]): Promise<void> {
         }
         anuncios = resLotes.anuncios;
         busquedaIdsUsados = resLotes.lotes.map((l) => l.id);
+        lotesUsados = resLotes.lotes;
         lotesNoEncontrados = resLotes.no_encontrados;
         consultasLotes = values.producto ? [] : consultasDeLotes(resLotes.lotes);
         productoContexto ??= resLotes.lotes[0]?.producto || undefined;
@@ -697,7 +739,18 @@ async function ejecutar(argv: string[]): Promise<void> {
         excluir_ruido: Boolean(values["sin-ruido"]),
         excluir: parsearLista(values.excluir),
       });
-      const revision = construirRevisionAgente(analisisCompleto);
+      const indice = construirIndiceParaLotes(
+        anuncios,
+        lotesUsados,
+        {
+          producto: productoContexto,
+          consultas: analisisCompleto.consultas,
+          aceptados: obtenerAceptados(),
+          excluir: parsearLista(values.excluir),
+        },
+        parsearMaxIndice(values.indice, formato),
+      );
+      const revision = construirRevisionAgente(analisisCompleto, 30, indice);
       const analisis = recortar(
         analisisCompleto,
         parsearNumero(values["max-resultados"], "max-resultados", true) ?? 40,

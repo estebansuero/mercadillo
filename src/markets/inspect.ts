@@ -1,5 +1,7 @@
 import {
   buscarAnuncioEnSesion,
+  PATRON_REFERENCIA,
+  resolverReferencia,
   calcularCosteEfectivo,
   estimarCostePlataforma,
   InspectInputSchema,
@@ -404,6 +406,27 @@ export async function inspeccionarAnuncio(
 ): Promise<ResultadoInspeccionAnuncio> {
   const inicio = Date.now();
   const parsed = InspectInputSchema.parse(entrada);
+  // Referencia corta del índice (`b1.17`) → URL del anuncio guardado en sesión.
+  if (PATRON_REFERENCIA.test(parsed.url)) {
+    const anuncio = resolverReferencia(parsed.url);
+    if (!anuncio) {
+      return {
+        ok: false,
+        estado: "error",
+        mercado: null,
+        url: parsed.url,
+        modo_navegador_usado: null,
+        anuncio: null,
+        estimacion_coste: null,
+        senales_descripcion: [],
+        imagenes_adjuntas: [],
+        imagenes_omitidas: [],
+        error: `La referencia ${parsed.url} no está en la sesión (el lote caducó o no existe). Usa la URL del anuncio.`,
+        latencia_ms: Date.now() - inicio,
+      };
+    }
+    parsed.url = anuncio.url;
+  }
   const identificado = identificarAnuncio(parsed.url);
 
   if (!identificado) {

@@ -6,7 +6,9 @@ import {
   compararAnuncios,
   construirRevisionAgente,
   consultasDeLotes,
+  construirIndiceParaLotes,
   CriteriosRelevanciaSchema,
+  MAX_INDICE_DEFECTO,
   NIVELES_RELEVANCIA,
   obtenerAceptados,
   ProfundidadSchema,
@@ -64,6 +66,16 @@ function responder(
     ...(esError ? { isError: true } : {}),
   };
 }
+
+const MaxIndiceCampo = z
+  .int()
+  .min(0)
+  .max(2000)
+  .optional()
+  .default(MAX_INDICE_DEFECTO)
+  .describe(
+    "Líneas máximas de revision_agente.indice_lote: índice compacto de TODO el lote con su nivel de relevancia (~20 tokens por línea; 0 lo desactiva). Si el lote es mayor se muestrea por nivel y precio",
+  );
 
 const BusquedaBaseCampos = {
   producto: z
@@ -167,6 +179,7 @@ const BuscarInputSchema = z.object({
     .describe("Mercados donde lanzar consultas_alternativas (por defecto solo vinted; eBay limita por IP con pocas peticiones)"),
   criterios_relevancia: CriteriosRelevanciaSchema.optional(),
   max_resultados: MaxResultadosCampo,
+  max_indice: MaxIndiceCampo,
 });
 
 const AnuncioRegistroItemSchema = z.object({
@@ -286,6 +299,7 @@ const FiltrarInputSchema = z.object({
       "Oculta envíos desde fuera de la UE o desde Canarias/Ceuta/Melilla (IVA de importación, aduanas/DUA)",
     ),
   max_resultados: MaxResultadosCampo,
+  max_indice: MaxIndiceCampo,
 });
 
 const AnalizarMercadoInputSchema = z.object({
@@ -326,6 +340,7 @@ const AnalizarMercadoInputSchema = z.object({
     .optional()
     .describe("Anuncios que confirmas como el producto pedido (pasan a relevancia alta)"),
   max_resultados: MaxResultadosCampo,
+  max_indice: MaxIndiceCampo,
 });
 
 const CompararAnunciosInputSchema = z.object({
@@ -495,7 +510,18 @@ export function registrarHerramientas(server: McpServer): void {
         excluir_ruido: entrada.excluir_ruido,
         modalidad: entrada.modalidad,
       });
-      const revision = construirRevisionAgente(analisisCompleto);
+      const indice = construirIndiceParaLotes(
+        lote.anuncios,
+        [lote],
+        {
+          producto: query.producto,
+          consultas: resultado.consultas,
+          aceptados: obtenerAceptados(),
+          excluir: query.excluir,
+        },
+        entrada.max_indice,
+      );
+      const revision = construirRevisionAgente(analisisCompleto, 30, indice);
       const analisis = recortarAnalisis(analisisCompleto, entrada.max_resultados);
 
       const todosError =
@@ -702,7 +728,18 @@ export function registrarHerramientas(server: McpServer): void {
         .map((a) => porClave.get(`${a.mercado}:${a.id}`))
         .filter((a): a is NonNullable<typeof a> => a !== undefined);
       const analisisOrdenado = { ...analisisBase, anuncios: anunciosOrdenados };
-      const revision = construirRevisionAgente(analisisOrdenado);
+      const indice = construirIndiceParaLotes(
+        resultado.candidatos_indice,
+        obtenerLotes(resultado.busqueda_ids).lotes,
+        {
+          producto: resultado.producto ?? undefined,
+          consultas: resultado.consultas,
+          aceptados: obtenerAceptados(),
+          excluir: entrada.excluir,
+        },
+        entrada.max_indice,
+      );
+      const revision = construirRevisionAgente(analisisOrdenado, 30, indice);
       const analisis = recortarAnalisis(analisisOrdenado, entrada.max_resultados);
 
       const payload: Record<string, unknown> = {
@@ -742,6 +779,7 @@ export function registrarHerramientas(server: McpServer): void {
       let lotesNoEncontrados: string[] = [];
       let productoContexto = entrada.producto;
       let consultasLotes: ConsultaRelevancia[] = [];
+      let lotesUsados: ReturnType<typeof obtenerLotes>["lotes"] = [];
       const erroresEntrada: string[] = [];
 
       const cargarDesdeSesion =
@@ -753,6 +791,7 @@ export function registrarHerramientas(server: McpServer): void {
         if (entrada.aceptar_ids?.length) aceptarAnuncios(entrada.aceptar_ids);
         const resLotes = obtenerLotes(entrada.busqueda_ids);
         busquedaIdsUsados = resLotes.lotes.map((l) => l.id);
+        lotesUsados = resLotes.lotes;
         lotesNoEncontrados = resLotes.no_encontrados;
         consultasLotes = consultasDeLotes(resLotes.lotes);
         if (!productoContexto && resLotes.lotes.length > 0) {
@@ -807,7 +846,18 @@ export function registrarHerramientas(server: McpServer): void {
         excluir: entrada.excluir,
       });
 
-      const revision = construirRevisionAgente(analisisCompleto);
+      const indice = construirIndiceParaLotes(
+        Array.from(combinados.values()),
+        lotesUsados,
+        {
+          producto: productoContexto,
+          consultas: analisisCompleto.consultas,
+          aceptados: obtenerAceptados(),
+          excluir: entrada.excluir,
+        },
+        entrada.max_indice,
+      );
+      const revision = construirRevisionAgente(analisisCompleto, 30, indice);
       const analisis = recortarAnalisis(analisisCompleto, entrada.max_resultados);
       const payload: Record<string, unknown> = {
         busqueda_ids: busquedaIdsUsados,

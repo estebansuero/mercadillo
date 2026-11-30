@@ -99,6 +99,9 @@ export {
   obtenerAceptados,
   consultasDeLotes,
   limpiarSesion,
+  referenciasDeLotes,
+  resolverReferencia,
+  PATRON_REFERENCIA,
   type LoteSesion,
   type ResumenLote,
   type GuardarLoteMeta,
@@ -117,3 +120,10 @@ export {
   type NivelRelevancia,
   type EvaluacionRelevancia,
 } from "./relevance.js";
+
+export {
+  construirIndiceLote,
+  construirIndiceParaLotes,
+  MAX_INDICE_DEFECTO,
+  type IndiceLote,
+} from "./indice.js";

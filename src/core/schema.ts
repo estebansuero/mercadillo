@@ -303,7 +303,14 @@ export type SearchQuery = z.input<typeof SearchQuerySchema>;
 export type SearchQueryParsed = z.infer<typeof SearchQuerySchema>;
 
 export const InspectInputSchema = z.object({
-  url: HttpsUrlSchema.describe("URL HTTPS del anuncio a inspeccionar en detalle"),
+  url: z
+    .union([
+      HttpsUrlSchema,
+      z.string().trim().regex(/^b\d+\.\d+$/, "Referencia del índice: b1.17"),
+    ])
+    .describe(
+      "URL HTTPS del anuncio o su referencia del índice compacto (b1.17) si su lote sigue en sesión",
+    ),
   incluir_imagenes: z
     .boolean()
     .default(false)

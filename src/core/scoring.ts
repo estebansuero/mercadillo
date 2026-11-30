@@ -4,6 +4,7 @@ import {
   desdeCentimos,
   redondearEuros,
 } from "./fees.js";
+import type { IndiceLote } from "./indice.js";
 import type { EtiquetaPrecio, Listing, ModalidadCompra } from "./schema.js";
 import {
   evaluarRelevancia,
@@ -931,6 +932,8 @@ function destacarAlternativas(anuncios: AnuncioAnalizado[]): AlternativaDestacad
 
 export interface RevisionAgente {
   instrucciones: string;
+  /** Índice compacto de todo el lote (todos los niveles), si se pidió. */
+  indice_lote?: IndiceLote;
   dudosos: ResumenRevision[];
   muestra_no_relevantes: ResumenRevision[];
   /** Chollos aparentes con motivos concretos para inspeccionarlos antes de recomendarlos. */
@@ -944,6 +947,7 @@ export interface RevisionAgente {
 export function construirRevisionAgente(
   analisis: AnalisisMercado,
   maxDudosos = 30,
+  indice?: IndiceLote,
 ): RevisionAgente {
   const dudosos = analisis.anuncios
     .filter((a) => a.relevancia === "dudosa")
@@ -986,6 +990,9 @@ export function construirRevisionAgente(
     .slice(0, 12);
   const conCriterios = analisis.consultas.some((c) => typeof c !== "string");
   const instrucciones = [
+    indice
+      ? `\`indice_lote\` lista TODO el lote (${indice.total_anuncios} anuncios${indice.lineas_omitidas > 0 ? `, ${indice.lineas_omitidas} líneas omitidas por tamaño` : ""}) con su nivel: léelo entero. Si ves errores que se repiten (negaciones como «no oled», piezas, otra variante, títulos válidos en B), corrige \`criterios_relevancia\` en filtrar_resultados; para casos sueltos usa sus refs (b1.17) en aceptar_ids/descartar_ids. La mediana solo es fiable cuando la A está limpia.`
+      : "",
     conCriterios
       ? "Filtro aplicado con tus `criterios_relevancia`: los anuncios `baja` (variante excluida, otro modelo, falta un término obligatorio, otra capacidad/talla/generación) no cuentan en la mediana ni se muestran."
       : "Filtro básico automático aplicado (listas fijas de marcas/variantes): los anuncios `baja` (otro modelo/variante/capacidad/talla o sin relación) no cuentan en la mediana ni se muestran. Si ves fallos, pasa `criterios_relevancia` a filtrar_resultados con tus propias reglas.",
@@ -1004,6 +1011,7 @@ export function construirRevisionAgente(
     .join(" ");
   return {
     instrucciones,
+    ...(indice ? { indice_lote: indice } : {}),
     dudosos,
     muestra_no_relevantes: analisis.muestra_no_relevantes,
     precios_a_verificar,

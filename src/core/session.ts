@@ -422,12 +422,43 @@ export function buscarAnuncioEnSesion(
   return null;
 }
 
+/** Referencia corta del índice compacto: `b1.17` = anuncio 17 del lote b1. */
+export const PATRON_REFERENCIA = /^(b\d+)\.(\d+)$/;
+
+/** Devuelve el anuncio de una referencia corta (`b1.17`) si el lote sigue en sesión. */
+export function resolverReferencia(ref: string, ahoraMs?: number): Listing | null {
+  const m = ref.trim().match(PATRON_REFERENCIA);
+  if (!m) return null;
+  const lote = cargarEstado(ahoraMs ?? Date.now()).lotes.get(m[1]);
+  return lote?.anuncios[Number(m[2])] ?? null;
+}
+
+/** Referencias cortas `bN.i` → `mercado:id`; el resto se deja igual. */
+function resolverClaves(claves: string[]): string[] {
+  return claves.map((raw) => {
+    const anuncio = resolverReferencia(raw);
+    return anuncio ? `${anuncio.mercado}:${anuncio.id}` : raw;
+  });
+}
+
+/** Mapa `mercado:id` → referencia corta (`b1.17`); el primer lote gana si se repite. */
+export function referenciasDeLotes(lotes: LoteSesion[]): Map<string, string> {
+  const refs = new Map<string, string>();
+  for (const lote of lotes) {
+    lote.anuncios.forEach((a, i) => {
+      const clave = `${a.mercado}:${a.id}`;
+      if (!refs.has(clave)) refs.set(clave, `${lote.id}.${i}`);
+    });
+  }
+  return refs;
+}
+
 export function descartarAnuncios(
   claves: string[],
 ): { descartados: string[]; anadidos: number } {
   const cache = cargarEstado(Date.now());
   let anadidos = 0;
-  for (const raw of claves) {
+  for (const raw of resolverClaves(claves)) {
     const clave = raw.trim();
     if (!clave) continue;
     cache.aceptados.delete(clave);
@@ -455,7 +486,7 @@ export function aceptarAnuncios(
 ): { aceptados: string[]; anadidos: number } {
   const cache = cargarEstado(Date.now());
   let anadidos = 0;
-  for (const raw of claves) {
+  for (const raw of resolverClaves(claves)) {
     const clave = raw.trim();
     if (!clave) continue;
     cache.descartados.delete(clave);
@@ -525,6 +556,8 @@ export interface ResultadoFiltrado {
   ocultos_por_relevancia: number;
   relevancia_minima: NivelRelevancia;
   anuncios: Listing[];
+  /** Anuncios que pasan todos los filtros salvo la relevancia (para el índice compacto). */
+  candidatos_indice: Listing[];
 }
 
 export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
@@ -552,6 +585,7 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
   const aceptados = obtenerAceptados();
   const minimo = rangoRelevancia(filtros.relevancia_minima);
   let ocultosPorRelevancia = 0;
+  const candidatosIndice: Listing[] = [];
 
   const mercadosSet = filtros.mercados ? new Set(filtros.mercados) : null;
   const incluirNorm = (filtros.incluir ?? [])
@@ -611,14 +645,16 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
 
     if (filtros.excluir_ruido && ev.ruido.es_ruido) return false;
 
-    if (rangoRelevancia(ev.relevancia) < minimo) {
-      ocultosPorRelevancia += 1;
-      return false;
-    }
-
     if (filtros.excluir_fuera_ue) {
       const origen = deducirOrigen(anuncio).origen;
       if (origen === "fuera_ue" || origen === "es_canarias") return false;
+    }
+
+    candidatosIndice.push(anuncio);
+
+    if (rangoRelevancia(ev.relevancia) < minimo) {
+      ocultosPorRelevancia += 1;
+      return false;
     }
 
     return true;
@@ -654,5 +690,6 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
     ocultos_por_relevancia: ocultosPorRelevancia,
     relevancia_minima: filtros.relevancia_minima,
     anuncios: filtrados,
+    candidatos_indice: candidatosIndice,
   };
 }
