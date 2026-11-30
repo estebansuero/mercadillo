@@ -137,7 +137,7 @@ function purgarCacheAntigua(dir: string): void {
   ultimaPurga = ahora;
   try {
     for (const nombre of fs.readdirSync(dir)) {
-      if (!nombre.endsWith(".html")) continue;
+      if (!nombre.endsWith(".html") && !nombre.startsWith("inspeccion-")) continue;
       const ruta = path.join(dir, nombre);
       const stat = fs.statSync(ruta);
       if (ahora - stat.mtimeMs > 6 * 60 * 60_000) fs.unlinkSync(ruta);
@@ -481,4 +481,111 @@ export function buscarAnuncioEnCacheBusqueda(
     }
   }
   return null;
+}
+
+// ─── Presupuesto de inspecciones (el agente decide cuántas fichas abrir) ─────
+
+/**
+ * Fichas que se pueden abrir en vivo por mercado en una ventana de 60 min.
+ * El agente elige cuántos finalistas inspeccionar; el código solo impide que una
+ * ráfaga de fichas provoque un bloqueo (eBay por IP, Milanuncios con CAPTCHA).
+ */
+export const PRESUPUESTO_INSPECCION: Record<Mercado, number> = {
+  wallapop: 20,
+  vinted: 20,
+  cashconverters: 25,
+  ebay: 8,
+  milanuncios: 8,
+};
+export const VENTANA_PRESUPUESTO_MS = 60 * 60_000;
+/** Una ficha inspeccionada se reutiliza sin coste durante este tiempo. */
+export const CACHE_INSPECCION_TTL_MS = 30 * 60_000;
+
+export interface EstadoPresupuestoMercado {
+  limite: number;
+  usadas: number;
+  restantes: number;
+}
+
+export type EstadoPresupuestoInspeccion = Record<Mercado, EstadoPresupuestoMercado>;
+
+function rutaInspecciones(): string {
+  return path.join(directorioBase(), "inspecciones.json");
+}
+
+function leerInspecciones(ahora: number): Partial<Record<Mercado, number[]>> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(rutaInspecciones(), "utf8")) as Record<string, unknown>;
+    const salida: Partial<Record<Mercado, number[]>> = {};
+    for (const mercado of Object.keys(PRESUPUESTO_INSPECCION) as Mercado[]) {
+      const lista = parsed?.[mercado];
+      if (Array.isArray(lista)) {
+        salida[mercado] = lista.filter(
+          (t): t is number => typeof t === "number" && ahora - t < VENTANA_PRESUPUESTO_MS,
+        );
+      }
+    }
+    return salida;
+  } catch {
+    return {};
+  }
+}
+
+export function estadoPresupuestoInspeccion(ahora = Date.now()): EstadoPresupuestoInspeccion {
+  const usadas = leerInspecciones(ahora);
+  const salida = {} as EstadoPresupuestoInspeccion;
+  for (const [mercado, limite] of Object.entries(PRESUPUESTO_INSPECCION) as [Mercado, number][]) {
+    const n = usadas[mercado]?.length ?? 0;
+    salida[mercado] = { limite, usadas: n, restantes: Math.max(0, limite - n) };
+  }
+  return salida;
+}
+
+export function quedaPresupuestoInspeccion(mercado: Mercado, ahora = Date.now()): boolean {
+  return estadoPresupuestoInspeccion(ahora)[mercado].restantes > 0;
+}
+
+/** Anota una ficha abierta en vivo (haya salido bien o no: la petición se hizo). */
+export function registrarInspeccion(mercado: Mercado, ahora = Date.now()): void {
+  const estado = leerInspecciones(ahora);
+  estado[mercado] = [...(estado[mercado] ?? []), ahora];
+  try {
+    fs.mkdirSync(directorioBase(), { recursive: true });
+    fs.writeFileSync(rutaInspecciones(), JSON.stringify(estado), "utf8");
+  } catch {
+    // Es una cortesía: si no se puede persistir, seguimos.
+  }
+}
+
+export interface InspeccionCacheada {
+  anuncio: Listing;
+  envio_detalle: string | null;
+  guardado_ms: number;
+}
+
+function rutaCacheInspeccion(url: string): string {
+  const hash = crypto.createHash("sha1").update(url).digest("hex");
+  return path.join(directorioBase(), "cache", `inspeccion-${hash}.json`);
+}
+
+export function leerCacheInspeccion(url: string, ahora = Date.now()): InspeccionCacheada | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(rutaCacheInspeccion(url), "utf8")) as InspeccionCacheada;
+    if (!parsed?.anuncio || ahora - parsed.guardado_ms > CACHE_INSPECCION_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function guardarCacheInspeccion(url: string, anuncio: Listing, envioDetalle: string | null): void {
+  const ruta = rutaCacheInspeccion(url);
+  try {
+    fs.mkdirSync(path.dirname(ruta), { recursive: true });
+    const datos: InspeccionCacheada = { anuncio, envio_detalle: envioDetalle, guardado_ms: Date.now() };
+    fs.writeFileSync(ruta, JSON.stringify(datos), "utf8");
+    purgarCacheAntigua(path.dirname(ruta));
+  } catch {
+    // la caché es opcional
+  }
 }

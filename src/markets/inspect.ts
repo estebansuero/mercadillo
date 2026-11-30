@@ -17,7 +17,16 @@ import {
   parsearDetalleCashConverters,
   parsearDetalleMilanuncios,
 } from "./parsers.js";
-import { buscarAnuncioEnCacheBusqueda } from "./ritmo.js";
+import {
+  buscarAnuncioEnCacheBusqueda,
+  estadoPresupuestoInspeccion,
+  guardarCacheInspeccion,
+  leerCacheInspeccion,
+  quedaPresupuestoInspeccion,
+  registrarInspeccion,
+  VENTANA_PRESUPUESTO_MS,
+  type EstadoPresupuestoInspeccion,
+} from "./ritmo.js";
 import {
   detectarNavegadorSistema,
   inspeccionarEnNavegador,
@@ -55,7 +64,8 @@ export interface ResultadoInspeccionAnuncio {
     | "bloqueado"
     | "error"
     | "url_no_soportada"
-    | "requiere_navegador";
+    | "requiere_navegador"
+    | "presupuesto_agotado";
   mercado: Mercado | null;
   url: string;
   modo_navegador_usado: ModoNavegadorEfectivo | null;
@@ -72,6 +82,10 @@ export interface ResultadoInspeccionAnuncio {
   desde_cache_busqueda?: boolean;
   /** Motivo por el que no se pudo abrir la ficha completa en vivo cuando `detalle_parcial` es `true`. */
   aviso_parcial?: string | null;
+  /** `true` si la ficha se reutilizó de una inspección reciente (no gasta presupuesto). */
+  desde_cache_inspeccion?: boolean;
+  /** Fichas que aún se pueden abrir en vivo por mercado en la ventana actual. */
+  presupuesto_inspeccion?: EstadoPresupuestoInspeccion;
 }
 
 function normalizarMimeImagen(contentType: string | null): MimeImagenPermitido | null {
@@ -404,6 +418,13 @@ export function construirEstimacionInspeccion(
 export async function inspeccionarAnuncio(
   entrada: InspectInput,
 ): Promise<ResultadoInspeccionAnuncio> {
+  const resultado = await inspeccionarAnuncioSinPresupuesto(entrada);
+  return { ...resultado, presupuesto_inspeccion: estadoPresupuestoInspeccion() };
+}
+
+async function inspeccionarAnuncioSinPresupuesto(
+  entrada: InspectInput,
+): Promise<ResultadoInspeccionAnuncio> {
   const inicio = Date.now();
   const parsed = InspectInputSchema.parse(entrada);
   // Referencia corta del índice (`b1.17`) → URL del anuncio guardado en sesión.
@@ -453,8 +474,19 @@ export async function inspeccionarAnuncio(
   let error: string | null = null;
   let modoNavegadorUsado: ModoNavegadorEfectivo | null = null;
   let envioDetalle: string | null = null;
+  let desdeCacheInspeccion = false;
+  const cacheada = leerCacheInspeccion(identificado.url);
 
-  if (def.soportaDirecto) {
+  if (cacheada) {
+    anuncio = cacheada.anuncio;
+    envioDetalle = cacheada.envio_detalle;
+    desdeCacheInspeccion = true;
+  } else if (!quedaPresupuestoInspeccion(identificado.mercado)) {
+    const limite = estadoPresupuestoInspeccion()[identificado.mercado].limite;
+    estado = "presupuesto_agotado";
+    error = `Presupuesto de inspecciones de ${def.nombre} agotado (${limite} fichas en ${VENTANA_PRESUPUESTO_MS / 60_000} min) para no provocar un bloqueo. Elige entre los finalistas ya inspeccionados o entrega el enlace directo.`;
+  } else if (def.soportaDirecto) {
+    registrarInspeccion(identificado.mercado);
     const res = await fetchHtmlConRitmo(identificado.url, def.dominios);
     if (!res.ok) {
       estado = res.bloqueado ? "bloqueado" : "error";
@@ -477,6 +509,9 @@ export async function inspeccionarAnuncio(
       }
     }
   } else {
+    if (parsed.usar_navegador && detectarNavegadorSistema().disponible) {
+      registrarInspeccion(identificado.mercado);
+    }
     if (!parsed.usar_navegador) {
       estado = "requiere_navegador";
       error = `${def.nombre} requiere el navegador local del sistema (usar_navegador=true) para inspeccionar anuncios.`;
@@ -499,7 +534,14 @@ export async function inspeccionarAnuncio(
   let detalleParcial = false;
   let avisoParcial: string | null = null;
 
-  if (!anuncio && (estado === "bloqueado" || estado === "error")) {
+  if (anuncio && !desdeCacheInspeccion && estado === "ok") {
+    guardarCacheInspeccion(identificado.url, anuncio, envioDetalle);
+  }
+
+  if (
+    !anuncio &&
+    (estado === "bloqueado" || estado === "error" || estado === "presupuesto_agotado")
+  ) {
     const respaldo =
       buscarAnuncioEnSesion(identificado.mercado, identificado.id) ??
       buscarAnuncioEnCacheBusqueda(identificado.mercado, identificado.id);
@@ -566,6 +608,7 @@ export async function inspeccionarAnuncio(
     imagenes_omitidas,
     error: null,
     latencia_ms: Date.now() - inicio,
+    ...(desdeCacheInspeccion ? { desde_cache_inspeccion: true } : {}),
     ...(detalleParcial
       ? {
           detalle_parcial: true,

@@ -421,6 +421,13 @@ export function resumirInspeccionSinBase64(
   };
 }
 
+function lineaPresupuesto(resultado: ResultadoInspeccionAnuncio): string[] {
+  const p = resultado.presupuesto_inspeccion;
+  if (!p) return [];
+  const partes = Object.entries(p).map(([m, e]) => `${m} ${e.restantes}/${e.limite}`);
+  return [`- Presupuesto de inspecciones (fichas en vivo que quedan en esta hora): ${partes.join(" · ")}`];
+}
+
 export function formatearInspeccion(
   resultado: ResultadoInspeccionAnuncio,
   formato: FormatoSalida = "json",
@@ -440,6 +447,7 @@ export function formatearInspeccion(
         : []),
       `- Detalle: ${resultado.error ?? "No se pudo inspeccionar el anuncio."}`,
       `- Latencia: ${resultado.latencia_ms} ms`,
+      ...lineaPresupuesto(resultado),
     ].join("\n");
   }
 
@@ -465,6 +473,10 @@ export function formatearInspeccion(
     `- URL: ${a.url}${resultado.modo_navegador_usado ? ` · Modo navegador: ${resultado.modo_navegador_usado}` : ""}`,
     `- Precio: **${formatearEuros(a.precio_eur)}** · Envío: **${envioTexto}** · Comisión: **${comisionTexto}**`,
   ];
+  if (resultado.desde_cache_inspeccion) {
+    lineas.push("- Nota: ficha reutilizada de una inspección de hace menos de 30 min (no gasta presupuesto).");
+  }
+  lineas.push(...lineaPresupuesto(resultado));
   if (resultado.detalle_parcial) {
     lineas.push(
       `- Nota: ficha parcial recuperada de la búsqueda reciente (la página individual no estuvo disponible${resultado.aviso_parcial ? `: ${resultado.aviso_parcial}` : ""}).`,

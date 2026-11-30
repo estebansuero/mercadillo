@@ -35,6 +35,7 @@ import {
 import {
   buscarEnFuentes,
   detectarNavegadorSistema,
+  estadoPresupuestoInspeccion,
   identificarAnuncio,
   inspeccionarAnuncio,
   MERCADOS_REGISTRY,
@@ -54,6 +55,13 @@ import {
   formatearSalud,
   resumirInspeccionSinBase64,
 } from "../cli/formatters.js";
+
+/** Línea para el agente: cuántas fichas puede abrir en vivo antes de elegir finalistas. */
+function textoPresupuesto(): string {
+  const p = estadoPresupuestoInspeccion();
+  const partes = Object.entries(p).map(([m, e]) => `${m} ${e.restantes}/${e.limite}`);
+  return `\n\n**Inspecciones disponibles (fichas en vivo en esta hora; repetir una ficha en 30 min no gasta):** ${partes.join(" · ")}. Decide tú cuántos finalistas inspeccionar según lo parecidos que sean los candidatos.`;
+}
 
 function responder(
   textoMarkdown: string,
@@ -545,6 +553,7 @@ export function registrarHerramientas(server: McpServer): void {
         anuncios: analisis.anuncios,
         plan: resultado.plan,
         aviso: resultado.aviso,
+        presupuesto_inspeccion: estadoPresupuestoInspeccion(),
       };
 
       const md = formatearBusqueda(
@@ -567,7 +576,7 @@ export function registrarHerramientas(server: McpServer): void {
         "markdown",
       );
 
-      return responder(md, payload, todosError);
+      return responder(md + textoPresupuesto(), payload, todosError);
     },
   );
 

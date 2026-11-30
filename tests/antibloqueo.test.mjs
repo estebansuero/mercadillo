@@ -436,3 +436,55 @@ describe("caché de búsquedas con refinado local y respaldo en inspeccionar", (
     assert.equal(desconocido.anuncio, null);
   });
 });
+
+describe("presupuesto de inspecciones (el agente decide cuántos finalistas)", () => {
+  let tmp;
+  const URL_MILANUNCIOS = "https://www.milanuncios.com/consolas/switch-oled-500001.htm";
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-pres-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("con el presupuesto agotado no abre la ficha y lo explica", async () => {
+    const { inspeccionarAnuncio, PRESUPUESTO_INSPECCION } = await import("../dist/markets/index.js");
+    const ahora = Date.now();
+    fs.writeFileSync(
+      path.join(tmp, "inspecciones.json"),
+      JSON.stringify({
+        milanuncios: Array.from({ length: PRESUPUESTO_INSPECCION.milanuncios }, () => ahora),
+        ebay: [ahora - 2 * 60 * 60_000], // fuera de la ventana: no cuenta
+      }),
+    );
+    const inicio = Date.now();
+    const r = await inspeccionarAnuncio({ url: URL_MILANUNCIOS });
+    assert.equal(r.estado, "presupuesto_agotado");
+    assert.match(r.error, /Presupuesto de inspecciones de Milanuncios agotado/);
+    assert.equal(r.presupuesto_inspeccion.milanuncios.restantes, 0);
+    assert.equal(r.presupuesto_inspeccion.ebay.usadas, 0);
+    assert.ok(Date.now() - inicio < 1_000, "no hace ninguna petición");
+  });
+
+  it("reutiliza una ficha inspeccionada hace poco sin gastar presupuesto", async () => {
+    const { inspeccionarAnuncio, estadoPresupuestoInspeccion } = await import("../dist/markets/index.js");
+    const { guardarCacheInspeccion } = await import("../dist/markets/ritmo.js");
+    const { ListingSchema } = await import("../dist/core/index.js");
+    const anuncio = ListingSchema.parse({
+      mercado: "milanuncios",
+      id: "500001",
+      url: URL_MILANUNCIOS,
+      titulo: "Switch OLED",
+      precio_eur: 200,
+      descripcion: "Perfecta, con caja",
+    });
+    guardarCacheInspeccion(URL_MILANUNCIOS, anuncio, null);
+    const r = await inspeccionarAnuncio({ url: URL_MILANUNCIOS });
+    assert.equal(r.estado, "ok");
+    assert.equal(r.desde_cache_inspeccion, true);
+    assert.equal(r.anuncio.descripcion, "Perfecta, con caja");
+    assert.equal(estadoPresupuestoInspeccion().milanuncios.usadas, 0);
+  });
+});

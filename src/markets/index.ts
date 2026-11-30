@@ -828,3 +828,11 @@ export async function buscarEnFuentes(
     aviso,
   };
 }
+
+export {
+  estadoPresupuestoInspeccion,
+  PRESUPUESTO_INSPECCION,
+  VENTANA_PRESUPUESTO_MS,
+  CACHE_INSPECCION_TTL_MS,
+  type EstadoPresupuestoInspeccion,
+} from "./ritmo.js";
