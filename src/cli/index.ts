@@ -103,7 +103,7 @@ Filtros de búsqueda (preparar, buscar)
   --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
   --profundidad P      auto (por defecto: pagina mientras aparezcan anuncios relevantes y para sola) | maxima (agota todas las páginas y pasadas)
   --alt "consulta"     Consulta alternativa (traducción/sinónimo) para Vinted; repetible (máx. 4)
-  --indice N           Líneas del índice compacto de TODO el lote en revision_agente (por defecto 600 en JSON, 0 en markdown)
+  --indice N           Líneas del índice compacto de TODO el lote en revision_agente (por defecto 1000 en JSON, 0 en markdown)
   --criterios JSON     Reglas de relevancia explícitas (sustituyen al análisis automático), p. ej.
                        '{"modelos":["x100v"],"variantes_excluidas":["x100vi","x100f"]}'
   --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)

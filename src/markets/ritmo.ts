@@ -65,17 +65,61 @@ function estadoHost(estado: EstadoRitmo, host: string): EstadoHost {
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Espera lo necesario para respetar `intervaloMs` desde la última petición al host. */
+/**
+ * Ejecuta `fn` con un cerrojo de archivo entre procesos. Varios agentes (o una CLI y
+ * el servidor MCP) pueden pedir turno a la vez: sin cerrojo leían el mismo
+ * `ultimo_ms` y salían juntos (en una prueba real, tres fichas de Milanuncios en
+ * 3 s provocaron un CAPTCHA). Si el cerrojo queda huérfano más de 5 s, se retoma.
+ */
+function conCerrojo<T>(fn: () => T): T {
+  const ruta = path.join(directorioBase(), "ritmo.lock");
+  const limite = Date.now() + 5_000;
+  let fd: number | null = null;
+  while (fd === null) {
+    try {
+      fs.mkdirSync(directorioBase(), { recursive: true });
+      fd = fs.openSync(ruta, "wx");
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(ruta).mtimeMs > 5_000) fs.unlinkSync(ruta);
+      } catch {
+        // otro proceso lo acaba de liberar
+      }
+      if (Date.now() > limite) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      fs.closeSync(fd);
+      try {
+        fs.unlinkSync(ruta);
+      } catch {
+        // ya no existe
+      }
+    }
+  }
+}
+
 export async function esperarTurno(host: string, intervaloMs: number): Promise<number> {
-  const estado = leerEstado();
-  const previo = estadoHost(estado, host);
-  const ahora = Date.now();
-  // Pequeño margen aleatorio para no generar un patrón exacto de peticiones.
-  const objetivo = previo.ultimo_ms + intervaloMs + Math.floor(Math.random() * 400);
-  const espera = Math.max(0, objetivo - ahora);
+  // Reserva el turno de forma atómica: escribe ya la hora a la que saldrá esta
+  // petición, para que el siguiente proceso espere a partir de ella.
+  const espera = conCerrojo(() => {
+    const estado = leerEstado();
+    const previo = estadoHost(estado, host);
+    const ahora = Date.now();
+    // Pequeño margen aleatorio para no generar un patrón exacto de peticiones.
+    const objetivo = Math.max(
+      ahora,
+      previo.ultimo_ms + intervaloMs + Math.floor(Math.random() * 400),
+    );
+    estado[host] = { ...previo, ultimo_ms: objetivo };
+    escribirEstado(estado);
+    return objetivo - ahora;
+  });
   if (espera > 0) await dormir(espera);
-  const actualizado = leerEstado();
-  actualizado[host] = { ...estadoHost(actualizado, host), ultimo_ms: Date.now() };
-  escribirEstado(actualizado);
   return espera;
 }
 

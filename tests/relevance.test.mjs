@@ -681,3 +681,15 @@ describe("fallos de la prueba completa con agentes", () => {
     assert.equal(uno.lineas[0], "Z | 196.95 | A+g | cc | Usado | Parla | nintendo switch oled");
   });
 });
+
+describe("términos de los criterios: palabras completas con plural", () => {
+  it("«placa» excluye «Placas» y «niño» excluye «Niños», sin confundir «a7 ii» con «a7 iii»", () => {
+    const c = { palabras_clave: ["switch"], obligatorias: ["oled"], variantes_excluidas: ["placa", "niño"] };
+    assert.equal(evaluarRelevancia("2 Placas Base Nintendo Switch OLED", [c]).nivel, "baja");
+    assert.equal(evaluarRelevancia("Switch OLED edición Niños", [c]).nivel, "baja");
+    assert.equal(evaluarRelevancia("Nintendo Switch OLED", [c]).nivel, "alta");
+    const s = { modelos: ["a7 iii"], variantes_excluidas: ["a7 ii"] };
+    assert.equal(evaluarRelevancia("Sony A7 III", [s]).nivel, "alta");
+    assert.equal(evaluarRelevancia("Sony A7 II", [s]).nivel, "baja");
+  });
+});

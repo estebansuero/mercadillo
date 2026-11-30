@@ -12,7 +12,7 @@ import { deducirOrigen, evaluarAnuncio, type AnalizarMercadoOpciones } from "./s
 import { referenciasDeLotes, type LoteSesion } from "./session.js";
 import type { NivelRelevancia } from "./relevance.js";
 
-export const MAX_INDICE_DEFECTO = 600;
+export const MAX_INDICE_DEFECTO = 1000;
 
 const CODIGO_MERCADO: Record<Mercado, string> = {
   wallapop: "wa",

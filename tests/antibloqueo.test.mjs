@@ -488,3 +488,24 @@ describe("presupuesto de inspecciones (el agente decide cuántos finalistas)", (
     assert.equal(estadoPresupuestoInspeccion().milanuncios.usadas, 0);
   });
 });
+
+describe("ritmo entre procesos", () => {
+  it("reserva turnos de forma atómica: dos peticiones simultáneas no salen juntas", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-ritmo-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    try {
+      const { esperarTurno } = await import("../dist/markets/ritmo.js");
+      const esperas = await Promise.all([
+        esperarTurno("host.prueba", 300),
+        esperarTurno("host.prueba", 300),
+        esperarTurno("host.prueba", 300),
+      ]);
+      const ordenadas = [...esperas].sort((a, b) => a - b);
+      assert.ok(ordenadas[1] >= 250, `la segunda espera su turno (${ordenadas.join(", ")})`);
+      assert.ok(ordenadas[2] >= ordenadas[1] + 250, "la tercera espera otro turno más");
+    } finally {
+      delete process.env.MERCADILLO_SESSION_FILE;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

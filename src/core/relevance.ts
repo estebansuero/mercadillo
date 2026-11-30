@@ -466,7 +466,8 @@ function alternativas(termino: string): string[] {
 function contieneTermino(tituloNorm: string, termino: string): boolean {
   const patron = patronModelo(termino);
   if (!patron) return false;
-  return new RegExp(`(?:^|\\s)${patron}(?=$|\\s)`).test(tituloNorm);
+  // Palabra completa, admitiendo el plural («placa» ⇄ «placas», «mujer» ⇄ «mujeres»).
+  return new RegExp(`(?:^|\\s)${patron}(?:e?s)?(?=$|\\s)`).test(tituloNorm);
 }
 
 function contieneAlguna(tituloNorm: string, grupo: string): string | null {
