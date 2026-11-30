@@ -382,16 +382,17 @@ export function deducirOrigen(
   const ubic = anuncio.ubicacion ? normalizarTexto(anuncio.ubicacion) : "";
   const contiene = (lista: string[]) =>
     lista.some((z) => contieneTermino(ubic, z));
-  // Wallapop no da ubicación en las tarjetas: muchos vendedores canarios lo ponen en el título.
+  // Wallapop no da ubicación en las tarjetas; si el título nombra Canarias solo se
+  // avisa de lo que dice («envío a Canarias» no es lo mismo que «desde Canarias»).
   const tituloNorm =
     anuncio.mercado === "wallapop" && anuncio.titulo ? normalizarTexto(anuncio.titulo) : "";
-  const tituloCanarias =
-    Boolean(tituloNorm) &&
-    ["canarias", "tenerife", "gran canaria", "lanzarote", "fuerteventura"].some((z) =>
-      contieneTermino(tituloNorm, z),
-    );
+  const zonaEnTitulo = tituloNorm
+    ? ["canarias", "tenerife", "gran canaria", "lanzarote", "fuerteventura"].find((z) =>
+        contieneTermino(tituloNorm, z),
+      )
+    : undefined;
 
-  if (tituloCanarias || (ubic && contiene(ZONAS_CANARIAS))) {
+  if (ubic && contiene(ZONAS_CANARIAS)) {
     return {
       origen: "es_canarias",
       alerta:
@@ -419,6 +420,14 @@ export function deducirOrigen(
         "Envío internacional dentro de la UE: sin aduanas, pero el envío suele costar bastante más y tarda más.",
     };
   }
+  if (zonaEnTitulo) {
+    return {
+      origen: null,
+      alerta: `El título menciona «${zonaEnTitulo}»: confirma en la ficha si el envío sale de Canarias (fuera del territorio IVA, posible DUA).`,
+    };
+  }
+  // Vinted no da el país del vendedor en la búsqueda: queda sin origen (no se adivina por
+  // el idioma del título); el agente lo ve en el título o lo confirma en la ficha.
   if (
     anuncio.mercado === "wallapop" ||
     anuncio.mercado === "milanuncios" ||
@@ -426,51 +435,7 @@ export function deducirOrigen(
   ) {
     return { origen: "es", alerta: null };
   }
-  // Vinted no expone el país en las tarjetas: el idioma del título es una buena pista.
-  if (anuncio.mercado === "vinted" && anuncio.titulo) {
-    const idioma = idiomaProbable(anuncio.titulo);
-    if (idioma && idioma !== "es") {
-      return {
-        origen: "ue",
-        alerta: `Título en ${NOMBRE_IDIOMA[idioma]}: probablemente vendedor de otro país de la UE; el envío internacional suele costar bastante más (confírmalo en la ficha).`,
-      };
-    }
-  }
   return { origen: null, alerta: null };
-}
-
-const NOMBRE_IDIOMA: Record<string, string> = {
-  fr: "francés",
-  it: "italiano",
-  de: "alemán",
-  nl: "neerlandés",
-  pt: "portugués",
-  en: "inglés",
-};
-
-const MARCADORES_IDIOMA: Record<string, string[]> = {
-  es: ["talla", "nuevo", "nueva", "con", "para", "estado", "chaqueta", "negro", "negra", "blanco", "usado", "hombre", "mujer"],
-  fr: ["taille", "neuf", "neuve", "avec", "etat", "tres", "veste", "polaire", "noir", "noire", "homme", "femme", "pour"],
-  it: ["taglia", "nuovo", "nuova", "giacca", "usato", "nero", "nera", "uomo", "donna", "colore", "della", "perfetto"],
-  de: ["grosse", "neu", "mit", "und", "jacke", "schwarz", "herren", "damen", "gebraucht"],
-  nl: ["maat", "nieuw", "zwart", "heren", "dames", "met", "jas"],
-  pt: ["tamanho", "novo", "nova", "casaco", "preto", "homem", "mulher", "usado"],
-  en: ["size", "new", "with", "jacket", "black", "mens", "womens", "used", "condition", "great"],
-};
-
-/** Idioma probable de un título por palabras marcadoras (null si no hay evidencia). */
-export function idiomaProbable(titulo: string): string | null {
-  const tokens = new Set(normalizarTexto(titulo).split(" "));
-  let mejor: string | null = null;
-  let mejorPuntos = 0;
-  for (const [idioma, marcadores] of Object.entries(MARCADORES_IDIOMA)) {
-    const puntos = marcadores.filter((m) => tokens.has(m)).length;
-    if (puntos > mejorPuntos) {
-      mejor = idioma;
-      mejorPuntos = puntos;
-    }
-  }
-  return mejorPuntos > 0 ? mejor : null;
 }
 
 function claveSesion(anuncio: Pick<Listing, "mercado" | "id">): string {

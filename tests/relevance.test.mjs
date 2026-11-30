@@ -606,3 +606,16 @@ describe("precios: datos en lugar de veredicto", () => {
     assert.equal(indice.lineas[0], "1 | 200 | A | vi | Satisfactorio | Nintendo Switch OLED");
   });
 });
+
+describe("origen: solo lo que dice la ubicación", () => {
+  it("no adivina el país por el idioma del título ni da Canarias por hecho", () => {
+    assert.deepEqual(deducirOrigen({ mercado: "vinted", ubicacion: null, titulo: "Veste polaire neuve taille M" }), {
+      origen: null,
+      alerta: null,
+    });
+    const w = deducirOrigen({ mercado: "wallapop", ubicacion: null, titulo: "Switch OLED envío a Tenerife" });
+    assert.equal(w.origen, null);
+    assert.match(w.alerta, /menciona «tenerife»/);
+    assert.equal(deducirOrigen({ mercado: "ebay", ubicacion: "Francia" }).origen, "ue");
+  });
+});
