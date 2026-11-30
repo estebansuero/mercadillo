@@ -481,10 +481,18 @@ export async function buscarEnFuentes(
   const consultasRelevancia: ConsultaRelevancia[] = query.criterios_relevancia
     ? [query.criterios_relevancia]
     : [query.producto, ...(query.consultas_alternativas ?? [])];
+  // Para decidir si se piden más páginas (no para la mediana) basta con que acepte el
+  // anuncio cualquiera de los dos: los criterios del agente, escritos antes de ver
+  // ningún título, o el análisis automático del texto. Así unos criterios pobres no
+  // cortan la búsqueda antes de tiempo (en una prueba real, una lista de modelos mal
+  // escrita aceptaba 0 de 294 anuncios y la paginación paró en la primera página).
+  const consultasPaginacion: ConsultaRelevancia[] = query.criterios_relevancia
+    ? [query.criterios_relevancia, query.producto, ...(query.consultas_alternativas ?? [])]
+    : consultasRelevancia;
   const control: ControlRendimiento = {
     adaptativo: config.adaptativo,
     esRelevante: (titulo) =>
-      evaluarRelevancia(titulo, consultasRelevancia).nivel !== "baja" &&
+      evaluarRelevancia(titulo, consultasPaginacion).nivel !== "baja" &&
       !detectarRuido(titulo, query.producto, query.excluir).es_ruido,
     ...UMBRAL_RENDIMIENTO,
   };

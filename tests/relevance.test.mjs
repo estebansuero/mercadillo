@@ -507,7 +507,7 @@ describe("índice compacto del lote (el agente ve todo)", () => {
     assert.equal(indice.total_anuncios, 5);
     assert.deepEqual(indice.por_nivel, { alta: 4, dudosa: 0, baja: 1 });
     assert.equal(indice.lineas.length, 4, "los dos «Nintendo Switch OLED» a 250 € van en una línea");
-    assert.ok(indice.lineas.includes("b1.0,b1.3 | 250 | A | wa | - | Nintendo Switch OLED"));
+    assert.ok(indice.lineas.includes("b1.0,b1.3 | 250 | A | wa | - | - | Nintendo Switch OLED"));
     assert.ok(indice.lineas.some((l) => l.startsWith("b1.4 | 15 | A+r |")), "marca posible accesorio");
     assert.match(indice.lineas.at(-1), /^b1\.2 \| 110 \| B \|/);
   });
@@ -603,7 +603,7 @@ describe("precios: datos en lugar de veredicto", () => {
       anuncio("1", "Nintendo Switch OLED", 200, { mercado: "vinted", url: "https://www.vinted.es/items/1", estado: "Satisfactorio" }),
     ];
     const indice = construirIndiceLote(lista, (x) => x.id, { consultas: ["Nintendo Switch OLED"] });
-    assert.equal(indice.lineas[0], "1 | 200 | A | vi | Satisfactorio | Nintendo Switch OLED");
+    assert.equal(indice.lineas[0], "1 | 200 | A | vi | Satisfactorio | - | Nintendo Switch OLED");
   });
 });
 
@@ -649,5 +649,35 @@ describe("mediana: el stock de una misma cadena cuenta una vez", () => {
     assert.equal(e.mediana_sin_agrupar_eur, 196.95, "sin agrupar, la tarifa de la cadena fija la mediana");
     assert.ok(e.avisos.some((t) => t.includes("Cash Converters es una cadena")));
     assert.equal(a.anuncios.filter((x) => x.mercado === "cashconverters").length, 8, "todas las unidades se siguen listando");
+  });
+});
+
+describe("fallos de la prueba completa con agentes", () => {
+  it("modelos es una lista de alternativas: basta con que aparezca una", () => {
+    const c = { marcas: ["sony"], modelos: ["a7 iii", "a7iii", "a7 mark iii", "ilce-7m3", "alpha 7 iii", "a7m3"] };
+    for (const t of ["Sony A7 III", "Cámara Sony A7III", "Sony Alpha 7 III body", "Sony ILCE-7M3"]) {
+      assert.equal(evaluarRelevancia(t, [c]).nivel, "alta", t);
+    }
+    assert.equal(evaluarRelevancia("Sony A7R III", [{ ...c, variantes_excluidas: ["a7r"] }]).nivel, "baja");
+    assert.equal(evaluarRelevancia("Sony A6400", [c]).nivel, "baja");
+  });
+
+  it("avisa cuando los criterios no aceptan casi nada", () => {
+    const lista = Array.from({ length: 12 }, (_, i) => anuncio(String(i), `Sony A7 III unidad ${i}`, 700 + i));
+    const a = analizarMercado(lista, { producto: "Sony A7 III", consultas: [{ modelos: ["x100v"] }] });
+    assert.ok(a.estadisticas.avisos.some((t) => /Tus criterios solo aceptan 0 de 12/.test(t)));
+  });
+
+  it("el índice acorta las refs de grupos grandes y muestra la ubicación", () => {
+    const cc = (id, ubicacion) =>
+      ListingSchema.parse({
+        mercado: "cashconverters", id, url: `https://www.cashconverters.es/es/es/segunda-mano/${id}.html`,
+        titulo: "nintendo switch oled", precio_eur: 196.95, estado: "Usado", ubicacion,
+      });
+    const lista = [cc("A", "Madrid"), cc("B", "Leganés"), cc("C", "Madrid"), cc("D", "Málaga"), cc("E", "Madrid"), cc("F", "Parla")];
+    const indice = construirIndiceLote(lista, (x) => x.id, { consultas: ["nintendo switch oled"] });
+    assert.equal(indice.lineas[0], "A,B,C +3 | 196.95 | A+g | cc | Usado | 4 sitios | nintendo switch oled");
+    const uno = construirIndiceLote([cc("Z", "Parla")], (x) => x.id, { consultas: ["nintendo switch oled"] });
+    assert.equal(uno.lineas[0], "Z | 196.95 | A+g | cc | Usado | Parla | nintendo switch oled");
   });
 });

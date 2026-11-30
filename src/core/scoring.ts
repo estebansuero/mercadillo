@@ -656,6 +656,13 @@ export function analizarMercado(
       `La muestra mezcla generaciones (${generaciones.map((g) => `${g.generacion}ª: ${g.muestra}`).join(", ")}); cada anuncio con generación declarada se compara con la mediana de su generación. Concreta la generación con el usuario o filtra con \`incluir\`.`,
     );
   }
+  const aceptadosFiltro = conteoRelevancia.alta + conteoRelevancia.dudosa;
+  if (evaluados.length >= 10 && aceptadosFiltro <= evaluados.length * 0.05) {
+    const conCriteriosAgente = consultas.some((c) => typeof c !== "string");
+    avisos.push(
+      `${conCriteriosAgente ? "Tus criterios" : "El filtro"} solo aceptan ${aceptadosFiltro} de ${evaluados.length} anuncios: probablemente ${conCriteriosAgente ? "son demasiado estrictos" : "no reconoce cómo se escribe el producto"}. Mira la B del índice y corrige \`criterios_relevancia\` en filtrar_resultados (palabras_clave y obligatorias exigen todas; en modelos basta una).`,
+    );
+  }
   if (conteoRelevancia.dudosa > 0) {
     avisos.push(
       `${conteoRelevancia.dudosa} anuncio(s) de relevancia dudosa: revisa sus títulos y usa \`aceptar_ids\` o \`descartar_ids\` en filtrar_resultados.`,

@@ -529,11 +529,14 @@ function evaluarContraCriterios(
   const cobertura =
     palabras.length === 0 ? 1 : (palabras.length - faltan.length) / palabras.length;
 
+  // `modelos` son formas alternativas de escribir EL modelo pedido: basta con una
+  // (los agentes escriben ["a7 iii", "a7iii", "ilce-7m3"] de forma natural). Si
+  // hacen falta dos códigos a la vez, van en `obligatorias`.
   let modelosOk = true;
-  for (const grupo of c.modelos ?? []) {
-    const alts = alternativas(grupo);
-    if (alts.length === 0) continue;
-    const r = alts
+  const altsModelo = (c.modelos ?? []).flatMap(alternativas);
+  const grupoModelos = (c.modelos ?? []).join(" | ");
+  for (const grupo of altsModelo.length > 0 ? [grupoModelos] : []) {
+    const r = altsModelo
       .map((m) => evaluarModelo(tituloNorm, m))
       .reduce((a, b) => (ORDEN_MODELO[b] > ORDEN_MODELO[a] ? b : a));
     if (r === "exacto") continue;

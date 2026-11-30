@@ -137,10 +137,10 @@ export const CriteriosRelevanciaSchema = z
   .object({
     modelos: z
       .array(TerminoCriterioSchema)
-      .max(6)
+      .max(20)
       .optional()
       .describe(
-        "Códigos de modelo que deben aparecer (X100V, TR-8S, 75192, WH-1000XM4). Admite espacios/guiones opcionales y detecta códigos hermanos (X100VI, TR-8, V15 frente a V11) como otro modelo. Alternativas con «|»: 'a2337|mgn63'",
+        "Formas de escribir el código del modelo pedido; basta con que aparezca UNA: ['a7 iii', 'a7iii', 'ilce-7m3', 'alpha 7 iii'] (también vale «|» dentro de un texto). Admite espacios/guiones opcionales y detecta códigos hermanos (X100VI, TR-8, V15 frente a V11) como otro modelo. Si hacen falta dos códigos a la vez, ponlos en `obligatorias`",
       ),
     palabras_clave: z
       .array(TerminoCriterioSchema)
@@ -168,7 +168,7 @@ export const CriteriosRelevanciaSchema = z
       .max(6)
       .optional()
       .describe(
-        "Marcas del producto. Son opcionales en el título salvo que no haya modelos, palabras clave ni obligatorias",
+        "Marcas del producto. Son opcionales en el título (muchos dicen «Switch OLED» sin «Nintendo») salvo que no haya modelos, palabras clave ni obligatorias. Si la marca es imprescindible (ropa, imitaciones), ponla también en `obligatorias`",
       ),
     capacidad: z
       .string()
