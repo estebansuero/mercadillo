@@ -79,7 +79,6 @@ import {
 import {
   construirEstimacionInspeccion,
   descargarImagenesSeguras,
-  extraerSenalesDescripcion,
   inspeccionarAnuncio,
   MAX_BYTES_POR_IMAGEN,
   MAX_BYTES_TOTAL_IMAGENES,
@@ -148,7 +147,6 @@ export {
   MAX_BYTES_POR_IMAGEN,
   MAX_BYTES_TOTAL_IMAGENES,
   construirEstimacionInspeccion,
-  extraerSenalesDescripcion,
   descargarImagenesSeguras,
   inspeccionarAnuncio,
   type MimeImagenPermitido,

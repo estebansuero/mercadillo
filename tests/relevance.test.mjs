@@ -21,7 +21,6 @@ import {
 } from "../dist/core/index.js";
 import {
   construirTareas,
-  extraerSenalesDescripcion,
   MERCADOS_REGISTRY,
   paginaRinde,
 } from "../dist/markets/index.js";
@@ -184,7 +183,7 @@ describe("analizarMercado con relevancia, generación y origen", () => {
   });
 });
 
-describe("ruido multilingüe y señales con negación", () => {
+describe("ruido multilingüe (pista para el agente)", () => {
   it("detecta piezas y averías en otros idiomas", () => {
     assert.equal(detectarRuido("Aspirateur Dyson V11 en dysfonctionnement", "Dyson V11").es_ruido, true);
     assert.equal(detectarRuido("Cepillo alfombras Dyson V11", "Dyson V11").es_ruido, true);
@@ -195,34 +194,6 @@ describe("ruido multilingüe y señales con negación", () => {
     assert.equal(detectarRuido("Cuadro Orbea Orca frame set", "Orbea Orca").es_ruido, true);
     assert.equal(detectarRuido("Switch OLED come nuova + custodia", "Switch OLED").es_ruido, false);
     assert.equal(detectarRuido("Reloj pulsera hombre seiko 5", "Seiko 5").es_ruido, false);
-  });
-
-  it("señales: multilingües, sin falsos positivos por negación", () => {
-    assert.deepEqual(extraerSenalesDescripcion("No tiene ningún arañazo ni desgaste"), []);
-    assert.deepEqual(extraerSenalesDescripcion("Bluetooth sin cables restrictivos"), []);
-    assert.deepEqual(extraerSenalesDescripcion("Funciona perfecto, protocolo bluetooth"), []);
-    assert.deepEqual(extraerSenalesDescripcion("Todo funciona, sin ningún fallo"), []);
-    assert.ok(
-      extraerSenalesDescripcion("La batería no dura, para recambios").includes(
-        "Alerta: menciona daño o fallo",
-      ),
-    );
-    assert.ok(
-      extraerSenalesDescripcion("Non funziona, per ricambi").includes("Alerta: menciona daño o fallo"),
-    );
-    assert.ok(
-      extraerSenalesDescripcion("Funciona pero tiene un arañazo").includes(
-        "Menciona señales de uso o desgaste",
-      ),
-    );
-    assert.ok(
-      extraerSenalesDescripcion("Batería al 76% de salud").includes(
-        "Alerta: salud de batería baja (76 %)",
-      ),
-    );
-    assert.ok(
-      extraerSenalesDescripcion("ok", "Lo ha dado todo")[0].startsWith("Alerta: estado declarado bajo"),
-    );
   });
 });
 

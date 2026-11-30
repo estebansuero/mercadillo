@@ -383,7 +383,6 @@ export function resumirInspeccionSinBase64(
     modo_navegador_usado: resultado.modo_navegador_usado,
     anuncio: resultado.anuncio,
     estimacion_coste: resultado.estimacion_coste,
-    senales_descripcion: resultado.senales_descripcion,
     imagenes_adjuntas: resultado.imagenes_adjuntas.map((img) => ({
       url: img.url,
       mimeType: img.mimeType,
@@ -478,9 +477,6 @@ export function formatearInspeccion(
   }
   if (meta.length > 0) lineas.push(`- ${meta.join(" · ")}`);
 
-  if (resultado.senales_descripcion.length > 0) {
-    lineas.push(`- Señales detectadas: ${resultado.senales_descripcion.join(" · ")}`);
-  }
 
   if (est?.nota) {
     lineas.push(`- Coste plataforma: _${est.nota}_`);

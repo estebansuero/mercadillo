@@ -586,7 +586,7 @@ export function registrarHerramientas(server: McpServer): void {
     {
       title: "Inspeccionar ficha y fotos de un anuncio",
       description:
-        "Abre en detalle un anuncio de cualquiera de los 5 mercados españoles (HTTP directo en Milanuncios/Cash Converters; navegador local en Wallapop/eBay/Vinted con modo_navegador auto|headless|minimizado|visible) para extraer descripción completa, señales de desgaste/accesorios, estado reservado, reputación del vendedor, garantía y envío real. Con incluir_imagenes=true adjunta hasta max_imagenes fotos como ImageContent (límite seguro <1 MB).",
+        "Abre en detalle un anuncio de cualquiera de los 5 mercados españoles (HTTP directo en Milanuncios/Cash Converters; navegador local en Wallapop/eBay/Vinted con modo_navegador auto|headless|minimizado|visible) para leer la descripción completa tal cual (sin resúmenes automáticos: juzga tú desgaste, piezas que faltan, bloqueos de cuenta…), estado reservado, reputación del vendedor, garantía y envío real. Con incluir_imagenes=true adjunta hasta max_imagenes fotos como ImageContent (límite seguro <1 MB).",
       inputSchema: InspectInputSchema,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

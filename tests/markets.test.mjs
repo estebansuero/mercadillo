@@ -15,7 +15,6 @@ const {
   esPaginaVerificacion,
   extraerDetalleWallapopDeNextData,
   extraerPrecioConservador,
-  extraerSenalesDescripcion,
   identificarAnuncio,
   parsearDetalleCashConverters,
   parsearDetalleMilanuncios,
@@ -214,10 +213,7 @@ describe("markets/parsers (search & detail offline fixtures)", () => {
     assert.equal(detail.imagenes.length, 2);
     assert.ok(detail.imagenes[0].includes("?rule=detail_640x480"));
 
-    const senales = extraerSenalesDescripcion(detail.descripcion);
-    assert.ok(senales.includes("Incluye caja original"));
-    assert.ok(senales.includes("Menciona factura/ticket"));
-    assert.ok(senales.includes("Menciona señales de uso o desgaste"));
+    assert.ok(detail.descripcion && detail.descripcion.length > 40, "el agente recibe la descripción entera");
 
     assert.equal(
       esPaginaVerificacion("<html><head><title>Pardon Our Interruption</title></head></html>"),

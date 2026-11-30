@@ -422,7 +422,7 @@ describe("caché de búsquedas con refinado local y respaldo en inspeccionar", (
     assert.ok(res.aviso_parcial && res.aviso_parcial.includes("www.ebay.es"));
     assert.equal(res.anuncio?.precio_eur, 92);
     assert.equal(res.anuncio?.envio_eur, 0);
-    assert.ok(res.senales_descripcion.includes("Incluye caja original"));
+    assert.equal(res.senales_descripcion, undefined, "sin resumen por regex: el agente lee la descripción");
     assert.ok(Date.now() - inicio < 1000, "no abrió navegador durante el enfriamiento");
 
     // Si el anuncio NO estaba en sesión ni en caché, sigue informando el bloqueo.
