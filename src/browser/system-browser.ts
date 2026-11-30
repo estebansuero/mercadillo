@@ -28,6 +28,7 @@ import {
   parsearHtmlMilanuncios,
 } from "../markets/parsers.js";
 import {
+  claveEnfriamientoInspeccion,
   enfriamientoRestante,
   esperarTurno,
   POLITICA_RITMO,
@@ -2112,18 +2113,27 @@ export async function inspeccionarEnNavegador(
     identificado.mercado,
   ]);
 
-  // Mismo ritmo educado que la búsqueda: inspeccionar 5 fichas seguidas sin pausa
-  // provocaba 403 en eBay, y reintentar durante el bloqueo solo lo alarga.
+  // Mismo ritmo educado que la búsqueda, pero en eBay el enfriamiento de fichas
+  // `/itm/` es independiente para que un 403 en una ficha no tumbe las búsquedas.
   const host = new URL(identificado.url).hostname.toLowerCase();
+  const claveBloqueo = claveEnfriamientoInspeccion(host);
   const politica = POLITICA_RITMO[host];
   if (politica) {
-    const restante = enfriamientoRestante(host);
+    const restanteHost = enfriamientoRestante(host);
+    const restanteFicha =
+      claveBloqueo !== host ? enfriamientoRestante(claveBloqueo) : 0;
+    const restante = Math.max(restanteHost, restanteFicha);
     if (restante > 0) {
+      const minutos = Math.ceil(restante / 60_000);
+      const error =
+        restanteHost === 0 && claveBloqueo !== host
+          ? `${host} bloqueó una ficha hace poco; Mercadillo no reintenta abrir fichas durante ${minutos} min para no alargar el bloqueo (las búsquedas siguen activas).`
+          : `${host} bloqueó una petición hace poco; Mercadillo no reintenta durante ${minutos} min para no alargar el bloqueo.`;
       return {
         ok: false,
         estado: "bloqueado",
         anuncio: null,
-        error: `${host} bloqueó una petición hace poco; Mercadillo no reintenta durante ${Math.ceil(restante / 60_000)} min para no alargar el bloqueo.`,
+        error,
         http_status: null,
         latencia_ms: Date.now() - inicio,
         modo_usado: null,
@@ -2142,7 +2152,7 @@ export async function inspeccionarEnNavegador(
         const htmlInicial = nav.html;
         const bloqueoInicial = nav.bloqueo;
         if (bloqueoInicial.bloqueado && politica) {
-          registrarBloqueo(host, politica.enfriamiento_ms);
+          registrarBloqueo(claveBloqueo, politica.enfriamiento_ms);
         }
         if (bloqueoInicial.bloqueado) {
           return {
@@ -2170,6 +2180,9 @@ export async function inspeccionarEnNavegador(
         const html = await page.content().catch(() => htmlInicial);
         const bloqueoFinal = detectarBloqueoNavegador(status, tituloPag, html);
         if (bloqueoFinal.bloqueado) {
+          if (politica) {
+            registrarBloqueo(claveBloqueo, politica.enfriamiento_ms);
+          }
           return {
             ok: false,
             estado: "bloqueado",

@@ -219,6 +219,18 @@ export const POLITICA_RITMO: Record<
   },
 };
 
+/**
+ * Clave de enfriamiento propia para fichas `/itm/` de eBay.
+ * eBay responde 403 a las fichas individuales con mucha más facilidad que a las
+ * búsquedas `/sch/i.html`: separar el enfriamiento evita que un 403 al inspeccionar
+ * tumbe también las búsquedas durante 15 min.
+ */
+export const CLAVE_ENFRIAMIENTO_EBAY_FICHA = "www.ebay.es:itm";
+
+export function claveEnfriamientoInspeccion(host: string): string {
+  return host === "www.ebay.es" ? CLAVE_ENFRIAMIENTO_EBAY_FICHA : host;
+}
+
 /** TTL por defecto de la caché de búsquedas parseadas (todos los mercados). */
 export const CACHE_BUSQUEDA_TTL_MS = 10 * 60_000;
 const MAX_ENTRADAS_BUCKET = 4;

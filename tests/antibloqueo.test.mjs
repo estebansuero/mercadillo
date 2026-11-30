@@ -20,11 +20,14 @@ import {
 } from "../dist/markets/index.js";
 import { tieneSiguientePaginaMilanuncios } from "../dist/markets/parsers.js";
 import {
+  CLAVE_ENFRIAMIENTO_EBAY_FICHA,
+  claveEnfriamientoInspeccion,
   enfriamientoRestante,
   POLITICA_RITMO,
   registrarBloqueo,
 } from "../dist/markets/ritmo.js";
 import {
+  buscarEnNavegadorMercado,
   navegarConEsperaDeReto,
   tieneCaptchaInteractivo,
 } from "../dist/browser/system-browser.js";
@@ -196,6 +199,63 @@ describe("enfriamiento por host", () => {
     assert.equal(r.estado, "bloqueado");
     assert.equal(r.modo_usado, null, "no llegó a abrir el navegador");
     assert.ok(Date.now() - inicio < 1000);
+  });
+
+  it("un bloqueo de fichas /itm/ en eBay solo frena inspecciones y deja activas las búsquedas", async () => {
+    assert.equal(claveEnfriamientoInspeccion("www.ebay.es"), CLAVE_ENFRIAMIENTO_EBAY_FICHA);
+    assert.equal(claveEnfriamientoInspeccion("www.milanuncios.com"), "www.milanuncios.com");
+
+    registrarBloqueo(CLAVE_ENFRIAMIENTO_EBAY_FICHA, 60_000);
+    assert.equal(enfriamientoRestante("www.ebay.es"), 0, "la búsqueda de eBay no queda en enfriamiento");
+    assert.ok(enfriamientoRestante(CLAVE_ENFRIAMIENTO_EBAY_FICHA) > 50_000);
+
+    const { inspeccionarEnNavegador } = await import("../dist/browser/system-browser.js");
+    const inicio = Date.now();
+    const insp = await inspeccionarEnNavegador(
+      { mercado: "ebay", id: "123456789012", url: "https://www.ebay.es/itm/123456789012" },
+      "headless",
+    );
+    assert.equal(insp.estado, "bloqueado");
+    assert.equal(insp.modo_usado, null, "no abre navegador durante el enfriamiento de fichas");
+    assert.match(insp.error ?? "", /las búsquedas siguen activas/i);
+    assert.ok(Date.now() - inicio < 1000);
+
+    // La búsqueda de eBay sigue ejecutándose normalmente con su propia clave.
+    const browserFalso = {
+      newPage: async () => ({
+        setViewport: async () => {},
+        setExtraHTTPHeaders: async () => {},
+        setRequestInterception: async () => {},
+        on: () => {},
+        goto: async () => ({ status: () => 200 }),
+        title: async () => "Nintendo switch oled en venta | eBay",
+        content: async () => PAGINA_RESULTADOS_EBAY,
+        waitForSelector: async () => {},
+        url: () => "https://www.ebay.es/sch/i.html?_nkw=switch+oled&LH_ItemCondition=3000",
+        evaluate: async () => [
+          {
+            href: "https://www.ebay.es/itm/123456789012",
+            title: "Nintendo Switch OLED",
+            alt: "",
+            text: "Nintendo Switch OLED 210,00 EUR Envío gratis",
+            img: "",
+            priceText: "210,00 EUR",
+            shippingText: "Envío gratis",
+            condText: "Usado",
+            locText: "desde España",
+          },
+        ],
+        close: async () => {},
+      }),
+    };
+    const busq = await buscarEnNavegadorMercado(
+      "ebay",
+      SearchQuerySchema.parse({ producto: "Nintendo Switch OLED", mercados: ["ebay"] }),
+      browserFalso,
+    );
+    assert.equal(busq.estado, "ok");
+    assert.equal(busq.anuncios.length, 1);
+    assert.equal(busq.anuncios[0].id, "123456789012");
   });
 });
 
