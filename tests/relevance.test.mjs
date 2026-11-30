@@ -376,6 +376,23 @@ describe("criterios_relevancia (reglas del agente)", () => {
     assert.match(conCriterios("Fujifilm X100VI", excl).motivos.join(" "), /variante excluida/);
   });
 
+  it("Sony A7 III: alternativas del agente recuperan «A7III» y excluyen la A7R III", () => {
+    const c = {
+      marcas: ["sony"],
+      modelos: ["a7 iii|a7iii|a7m3|alpha 7 iii|ilce-7m3"],
+      variantes_excluidas: ["a7r|a7s|a7c|a7 iv|a7iv|a7 ii|a7ii"],
+    };
+    // Casos reales: el filtro automático marcaba «A7III» como baja y la A7R III como alta.
+    assert.equal(evaluarRelevancia("Cámara Sony A7III", ["Sony A7 III"]).nivel, "baja");
+    assert.equal(conCriterios("Cámara Sony A7III", c).nivel, "alta");
+    assert.equal(conCriterios("Cámara Sony Alpha 7 III (A7III)", c).nivel, "alta");
+    assert.equal(conCriterios("Sony A7R III 42,4 MP + grip", c).nivel, "baja");
+    assert.equal(conCriterios("Sony A7 II + Tamron 28-75mm", c).nivel, "baja");
+    assert.equal(conCriterios("Sony A9 (alpha 9) con 12.000 scatti", c).nivel, "baja");
+    // Mismo número con sufijo que acaba en el pedido: lo decide el agente.
+    assert.equal(conCriterios("Sony Alpha7 mkIII solo corpo", c).nivel, "dudosa");
+  });
+
   it("variantes excluidas y obligatorias deciden lo que una lista fija no sabe", () => {
     const switchOled = {
       palabras_clave: ["switch"],

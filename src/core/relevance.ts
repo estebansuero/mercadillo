@@ -277,9 +277,19 @@ function evaluarModelo(tituloNorm: string, modelo: string): ResultadoModelo {
       "g",
     );
     const sufijoModelo = compacto.slice(letras.length + digitos.length);
+    let parecido = false;
     for (const m of tituloNorm.matchAll(hermano)) {
-      if (m[1] !== digitos || (m[2] ?? "") !== sufijoModelo) return "conflicto";
+      const sufijo = m[2] ?? "";
+      if (m[1] === digitos && sufijo === sufijoModelo) continue;
+      // Mismo número y el sufijo acaba en el pedido («alpha7 mkiii» al buscar
+      // «alpha 7 iii»): puede ser una forma de escribirlo → que lo revise el agente.
+      if (m[1] === digitos && sufijoModelo && sufijo.endsWith(sufijoModelo)) {
+        parecido = true;
+        continue;
+      }
+      return "conflicto";
     }
+    if (parecido) return "sufijo";
   } else if (!letras && /^\d{2,}$/.test(compacto)) {
     // Número de modelo puro (iPhone 13, LEGO 75192): otro número de igual longitud.
     const numeros = new RegExp(
