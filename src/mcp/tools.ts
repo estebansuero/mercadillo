@@ -776,9 +776,9 @@ export function registrarHerramientas(server: McpServer): void {
   server.registerTool(
     "analizar_mercado",
     {
-      title: "Analizar precios y detectar chollos",
+      title: "Analizar precios del mercado",
       description:
-        "Calcula mediana, P25, mínimo y máximo sobre precio limpio del artículo (sin inventar envíos) a partir de busqueda_ids o anuncios directos; etiqueta cada anuncio (chollo, buen_precio, en_mercado, caro, sospechoso) y señala posibles accesorios o unidades rotas.",
+        "Calcula mediana, P25, mínimo y máximo sobre precio limpio del artículo (sin inventar envíos) a partir de busqueda_ids o anuncios directos; da a cada anuncio su posición de precio (desviacion_pct respecto a la mediana, percentil_precio y mismo_precio) sin veredicto: decidir si es chollo, caro o sospechoso te toca a ti con la ficha y las fotos. Señala posibles accesorios o unidades rotas.",
       inputSchema: AnalizarMercadoInputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },

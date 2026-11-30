@@ -4,7 +4,7 @@
  * El filtro de relevancia decide qué entra en la mediana, pero el agente debe
  * poder ver TODO lo que vio el filtro para detectar sus errores (falsos
  * positivos dentro de `alta` y falsos negativos dentro de `baja`). Cada línea
- * ocupa ~15-25 tokens: `ref | precio | nivel | mercado | título`.
+ * ocupa ~15-25 tokens: `ref | precio | nivel | mercado | estado | título`.
  */
 
 import type { Listing, Mercado } from "./schema.js";
@@ -41,7 +41,16 @@ interface Fila {
   nivel: NivelRelevancia;
   marcas: string;
   mercado: Mercado;
+  estado: string;
   titulo: string;
+}
+
+/** Estado declarado en la tarjeta («Muy bueno», «Usado»…), corto; «-» si no hay. */
+function estadoCorto(estado: string | null): string {
+  if (!estado) return "-";
+  const t = estado.replace(/[\s|]+/g, " ").trim();
+  if (!t) return "-";
+  return t.length > 22 ? `${t.slice(0, 21)}…` : t;
 }
 
 function formatearPrecio(p: number | null): string {
@@ -83,7 +92,8 @@ export function construirIndiceLote(
     por_nivel[ev.relevancia] += 1;
     const marcas = `${LETRA_NIVEL[ev.relevancia]}${ev.aceptado ? "+ok" : ""}${ev.ruido.es_ruido ? "+r" : ""}`;
     const titulo = limpiarTitulo(anuncio.titulo);
-    const clave = [anuncio.mercado, anuncio.precio_eur, marcas, titulo.toLowerCase()].join("\u0000");
+    const estado = estadoCorto(anuncio.estado);
+    const clave = [anuncio.mercado, anuncio.precio_eur, marcas, estado, titulo.toLowerCase()].join("\u0000");
     const existente = grupos.get(clave);
     if (existente) {
       existente.refs.push(refDe(anuncio));
@@ -94,6 +104,7 @@ export function construirIndiceLote(
         nivel: ev.relevancia,
         marcas,
         mercado: anuncio.mercado,
+        estado,
         titulo,
       });
     }
@@ -122,12 +133,12 @@ export function construirIndiceLote(
 
   const lineas = seleccion.map(
     (f) =>
-      `${f.refs.join(",")} | ${formatearPrecio(f.precio)} | ${f.marcas} | ${CODIGO_MERCADO[f.mercado]} | ${f.titulo}`,
+      `${f.refs.join(",")} | ${formatearPrecio(f.precio)} | ${f.marcas} | ${CODIGO_MERCADO[f.mercado]} | ${f.estado} | ${f.titulo}`,
   );
 
   return {
     leyenda:
-      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | título. Varias refs = anuncios idénticos. Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
+      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | título. Varias refs = anuncios idénticos. Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
     total_anuncios: anuncios.length,
     por_nivel,
     lineas,

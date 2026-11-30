@@ -99,7 +99,7 @@ describe("relevancia (capa 1: filtro básico)", () => {
 });
 
 describe("analizarMercado con relevancia, generación y origen", () => {
-  it("excluye no relevantes de la mediana y nunca los etiqueta como chollo", () => {
+  it("excluye no relevantes de la mediana y no les da posición de precio", () => {
     const lista = [
       anuncio("1", "Roland TR-8S", 500),
       anuncio("2", "Roland TR-8S caja de ritmos", 520),
@@ -113,12 +113,13 @@ describe("analizarMercado con relevancia, generación y origen", () => {
     assert.equal(a.estadisticas.base_mediana, "alta");
     assert.equal(a.estadisticas.mediana_eur, 535);
     assert.equal(a.anuncios.length, 4, "los no relevantes se ocultan por defecto");
-    assert.ok(a.anuncios.every((x) => x.etiqueta !== "chollo" || x.relevancia !== "baja"));
+    assert.ok(a.anuncios.every((x) => x.relevancia !== "baja"));
     assert.equal(a.muestra_no_relevantes.length, 2);
 
     const todos = analizarMercado(lista, { producto: "Roland TR-8S", ocultar_no_relevantes: false });
     const tr8 = todos.anuncios.find((x) => x.id === "5");
-    assert.equal(tr8.etiqueta, "no_relevante");
+    assert.equal(tr8.desviacion_pct, null);
+    assert.equal(tr8.percentil_precio, null);
   });
 
   it("compara cada generación con su propia mediana", () => {
@@ -132,7 +133,8 @@ describe("analizarMercado con relevancia, generación y origen", () => {
     const a = analizarMercado(lista, { producto: "Kindle Paperwhite" });
     assert.equal(a.estadisticas.generaciones.length, 2);
     const vieja = a.anuncios.find((x) => x.id === "a");
-    assert.notEqual(vieja.etiqueta, "chollo", "un Kindle 6ª a 45 € no es chollo frente a los 11ª");
+    assert.equal(vieja.desviacion_pct, -10, "un Kindle 6ª a 45 € se compara con los 6ª (50 €), no con los 11ª");
+    assert.equal(vieja.percentil_precio, 0);
     assert.ok(a.estadisticas.avisos.some((t) => t.includes("generaciones")));
   });
 
@@ -537,7 +539,7 @@ describe("índice compacto del lote (el agente ve todo)", () => {
     assert.equal(indice.total_anuncios, 5);
     assert.deepEqual(indice.por_nivel, { alta: 4, dudosa: 0, baja: 1 });
     assert.equal(indice.lineas.length, 4, "los dos «Nintendo Switch OLED» a 250 € van en una línea");
-    assert.ok(indice.lineas.includes("b1.0,b1.3 | 250 | A | wa | Nintendo Switch OLED"));
+    assert.ok(indice.lineas.includes("b1.0,b1.3 | 250 | A | wa | - | Nintendo Switch OLED"));
     assert.ok(indice.lineas.some((l) => l.startsWith("b1.4 | 15 | A+r |")), "marca posible accesorio");
     assert.match(indice.lineas.at(-1), /^b1\.2 \| 110 \| B \|/);
   });
@@ -599,5 +601,31 @@ describe("la decisión del agente manda sobre el detector de accesorios", () => 
     const con = analizarMercado(anuncios, { ...opts, aceptados: new Set(["wallapop:1"]) });
     assert.equal(con.anuncios.find((a) => a.id === "1").posible_ruido, false);
     assert.equal(con.estadisticas.muestra_valida, 4);
+  });
+});
+
+describe("precios: datos en lugar de veredicto", () => {
+  it("precios_a_verificar explica la posición y los precios repetidos", () => {
+    const lista = [
+      ...Array.from({ length: 6 }, (_, i) => anuncio(`r${i}`, "Nintendo Switch OLED", 120)),
+      ...Array.from({ length: 10 }, (_, i) => anuncio(`n${i}`, "Nintendo Switch OLED", 190 + i * 5)),
+    ];
+    const a = analizarMercado(lista, { producto: "Nintendo Switch OLED" });
+    const r0 = a.anuncios.find((x) => x.id === "r0");
+    assert.equal(r0.mismo_precio, 6);
+    assert.equal(r0.percentil_precio, 0);
+    const rev = construirRevisionAgente(a);
+    const v = rev.precios_a_verificar.find((x) => x.clave === "wallapop:r0");
+    assert.ok(v, "un -30 % se marca para inspeccionar");
+    assert.ok(v.motivos.some((m) => /6 anuncios exactamente a 120 €/.test(m)));
+    assert.ok(!JSON.stringify(rev).includes("chollo"), "ningún veredicto de chollo");
+  });
+
+  it("el índice compacto muestra el estado declarado", () => {
+    const lista = [
+      anuncio("1", "Nintendo Switch OLED", 200, { mercado: "vinted", url: "https://www.vinted.es/items/1", estado: "Satisfactorio" }),
+    ];
+    const indice = construirIndiceLote(lista, (x) => x.id, { consultas: ["Nintendo Switch OLED"] });
+    assert.equal(indice.lineas[0], "1 | 200 | A | vi | Satisfactorio | Nintendo Switch OLED");
   });
 });

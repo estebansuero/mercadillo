@@ -4,7 +4,6 @@ import type {
   RevisionAgente,
   AnuncioComparado,
   EstimacionCostePlataforma,
-  EtiquetaPrecio,
   FuenteDatos,
   ListarLotesResultado,
   Mercado,
@@ -21,16 +20,6 @@ import type {
 
 export const FORMATOS_SALIDA = ["json", "markdown"] as const;
 export type FormatoSalida = (typeof FORMATOS_SALIDA)[number];
-
-const ETIQUETAS_LEGIBLES: Record<EtiquetaPrecio, string> = {
-  chollo: "CHOLLO",
-  buen_precio: "buen precio",
-  en_mercado: "en mercado",
-  caro: "caro",
-  sospechoso: "SOSPECHOSO",
-  sin_precio: "sin precio",
-  no_relevante: "no relevante",
-};
 
 export function formatearEuros(valor: number | null | undefined): string {
   if (valor === null || valor === undefined || !Number.isFinite(valor)) {
@@ -49,8 +38,11 @@ export function formatearDesviacion(pct: number | null | undefined): string {
   return `${signo}${pct.toFixed(1)}%`;
 }
 
-export function formatearEtiqueta(etiqueta: EtiquetaPrecio): string {
-  return ETIQUETAS_LEGIBLES[etiqueta] ?? etiqueta;
+/** Posición del precio en la muestra (sin veredicto): «-40.0% · P3». */
+export function formatearPosicionPrecio(a: AnuncioAnalizado): string {
+  if (a.relevancia === "baja") return "no relevante";
+  if (a.desviacion_pct === null) return "—";
+  return `${formatearDesviacion(a.desviacion_pct)} · P${a.percentil_precio}`;
 }
 
 function truncar(texto: string | null | undefined, max: number): string {
@@ -203,10 +195,7 @@ export function formatearRevision(revision: RevisionAgente | undefined): string[
 
 function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
   return anuncios.map((a) => {
-    const etiqueta =
-      a.desviacion_pct !== null
-        ? `${formatearEtiqueta(a.etiqueta)} (${formatearDesviacion(a.desviacion_pct)})`
-        : formatearEtiqueta(a.etiqueta);
+    const posicion = formatearPosicionPrecio(a);
     const ruido = a.posible_ruido
       ? `sí (${a.motivos_ruido.slice(0, 2).join(", ")})`
       : "no";
@@ -232,7 +221,7 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       formatearEuros(a.precio_eur),
       formatearArtMasComision(a),
       formatearEnvioHonesto(a.envio_confirmado_eur, a.envio_pendiente_confirmar),
-      etiqueta,
+      posicion,
       a.relevancia === "alta"
         ? "alta"
         : `${a.relevancia}${a.motivos_relevancia.length ? ` (${truncar(a.motivos_relevancia[0], 40)})` : ""}`,
@@ -329,7 +318,7 @@ export function formatearBusqueda(
     "Precio",
     `Art.+Com. (${datos.analisis.modalidad})`,
     "Envío",
-    "Etiqueta",
+    "vs mediana · percentil",
     "Relev.",
     "Ruido",
     "Título y resumen",
@@ -559,7 +548,7 @@ export function formatearAnalisis(
     "Precio",
     `Art.+Com. (${analisis.modalidad})`,
     "Envío",
-    "Etiqueta",
+    "vs mediana · percentil",
     "Relev.",
     "Ruido",
     "Título y resumen",
@@ -627,7 +616,7 @@ export function formatearFiltrado(
     "Precio",
     `Art.+Com. (${analisis.modalidad})`,
     "Envío",
-    "Etiqueta",
+    "vs mediana · percentil",
     "Relev.",
     "Ruido",
     "Título y resumen",

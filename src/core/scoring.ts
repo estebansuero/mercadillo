@@ -5,7 +5,7 @@ import {
   redondearEuros,
 } from "./fees.js";
 import type { IndiceLote } from "./indice.js";
-import type { EtiquetaPrecio, Listing, ModalidadCompra } from "./schema.js";
+import type { Listing, ModalidadCompra } from "./schema.js";
 import {
   evaluarRelevancia,
   extraerGeneracion,
@@ -220,36 +220,31 @@ function calcularPercentil(ordenados: number[], p: number): number {
   );
 }
 
-function clasificarPrecio(
+/**
+ * Posición del precio en la muestra válida: solo datos, sin veredicto. Si es
+ * chollo, precio razonable o sospechoso lo decide el agente, que puede ver el
+ * estado y las fotos; el precio por sí solo no dice nada del estado.
+ */
+function posicionPrecio(
   precio: number | null,
   mediana: number | null,
-  muestraValida: number,
-): { etiqueta: EtiquetaPrecio; desviacion_pct: number | null } {
-  if (precio === null) {
-    return { etiqueta: "sin_precio", desviacion_pct: null };
+  ordenados: readonly number[],
+): { desviacion_pct: number | null; percentil_precio: number | null } {
+  if (precio === null || mediana === null || mediana <= 0 || ordenados.length < 2) {
+    return { desviacion_pct: null, percentil_precio: null };
   }
-  if (mediana === null || mediana <= 0 || muestraValida < 2) {
-    return { etiqueta: "en_mercado", desviacion_pct: null };
-  }
-
-  const ratio = precio / mediana;
-  const desviacion_pct = Math.round((ratio - 1) * 1000) / 10;
-
-  // Exige al menos 4 anuncios válidos para marcar sospechoso (<45% de la mediana).
-  if (muestraValida >= 4 && ratio < 0.45) {
-    return { etiqueta: "sospechoso", desviacion_pct };
-  }
-  if (ratio <= 0.8) {
-    return { etiqueta: "chollo", desviacion_pct };
-  }
-  if (ratio <= 0.95) {
-    return { etiqueta: "buen_precio", desviacion_pct };
-  }
-  if (ratio <= 1.15) {
-    return { etiqueta: "en_mercado", desviacion_pct };
-  }
-  return { etiqueta: "caro", desviacion_pct };
+  const desviacion_pct = Math.round((precio / mediana - 1) * 1000) / 10;
+  const masBaratos = ordenados.filter((p) => p < precio).length;
+  return {
+    desviacion_pct,
+    percentil_precio: Math.round((masBaratos / ordenados.length) * 100),
+  };
 }
+
+/** Por debajo de este % de la mediana, el precio es tan bajo que pide explicación. */
+export const DESVIACION_MUY_BAJA_PCT = -55;
+/** Desde aquí, el precio es lo bastante bajo como para inspeccionarlo antes de recomendarlo. */
+export const DESVIACION_A_VERIFICAR_PCT = -20;
 
 export interface AnalizarMercadoOpciones {
   producto?: string;
@@ -273,8 +268,12 @@ export interface AnalizarMercadoOpciones {
 export type OrigenAnuncio = "es" | "es_canarias" | "ue" | "fuera_ue";
 
 export interface AnuncioAnalizado extends Listing {
-  etiqueta: EtiquetaPrecio;
+  /** % respecto a la mediana de referencia (la de su generación si la muestra las mezcla). */
   desviacion_pct: number | null;
+  /** % de la muestra válida más barato que este anuncio (0 = el más barato). */
+  percentil_precio: number | null;
+  /** Anuncios de la muestra válida exactamente a este mismo precio (incluido este). */
+  mismo_precio: number;
   relevancia: NivelRelevancia;
   motivos_relevancia: string[];
   generacion: string | null;
@@ -659,6 +658,14 @@ export function analizarMercado(
   const medianaPorGeneracion = new Map(
     generaciones.map((g) => [g.generacion, g.mediana_eur]),
   );
+  const preciosPorGeneracion = new Map(
+    generaciones.map((g) => [
+      g.generacion,
+      [...(porGeneracion.get(g.generacion) ?? [])].sort((a, b) => a - b),
+    ]),
+  );
+  const repeticionesPrecio = new Map<number, number>();
+  for (const p of preciosValidos) repeticionesPrecio.set(p, (repeticionesPrecio.get(p) ?? 0) + 1);
 
   const avisos: string[] = [];
   if (generaciones.length > 0) {
@@ -673,7 +680,7 @@ export function analizarMercado(
   }
   if (muestraValida > 0 && muestraValida < 4) {
     avisos.push(
-      "Muestra pequeña (< 4 anuncios relevantes): las etiquetas de precio son poco fiables; amplía con más profundidad o consultas alternativas.",
+      "Muestra pequeña (< 4 anuncios relevantes): la mediana y los percentiles son poco fiables; amplía con más profundidad o consultas alternativas.",
     );
   }
 
@@ -708,13 +715,20 @@ export function analizarMercado(
       continue;
     }
 
-    const medianaRef =
-      (e.generacion ? medianaPorGeneracion.get(e.generacion) : undefined) ??
-      medianaGlobal;
-    const clasif =
+    const conGrupo = e.generacion !== null && medianaPorGeneracion.has(e.generacion);
+    const medianaRef = conGrupo
+      ? (medianaPorGeneracion.get(e.generacion as string) as number)
+      : medianaGlobal;
+    const posicion =
       e.relevancia === "baja"
-        ? { etiqueta: "no_relevante" as EtiquetaPrecio, desviacion_pct: null }
-        : clasificarPrecio(anuncio.precio_eur, medianaRef, muestraValida);
+        ? { desviacion_pct: null, percentil_precio: null }
+        : posicionPrecio(
+            anuncio.precio_eur,
+            medianaRef,
+            conGrupo
+              ? (preciosPorGeneracion.get(e.generacion as string) ?? preciosValidos)
+              : preciosValidos,
+          );
     const origen = deducirOrigen(anuncio);
     const coste = calcularCosteEfectivo(anuncio, modalidad);
     const referenciaCoste =
@@ -734,8 +748,10 @@ export function analizarMercado(
 
     resultados.push({
       ...anuncio,
-      etiqueta: clasif.etiqueta,
-      desviacion_pct: clasif.desviacion_pct,
+      desviacion_pct: posicion.desviacion_pct,
+      percentil_precio: posicion.percentil_precio,
+      mismo_precio:
+        anuncio.precio_eur !== null ? (repeticionesPrecio.get(anuncio.precio_eur) ?? 0) : 0,
       relevancia: e.relevancia,
       motivos_relevancia: e.motivos_relevancia,
       generacion: e.generacion,
@@ -819,7 +835,8 @@ function comparablesValidos(anuncios: AnuncioAnalizado[]): AnuncioAnalizado[] {
       !a.posible_ruido &&
       a.precio_eur !== null &&
       a.reservado !== true &&
-      a.etiqueta !== "sospechoso",
+      // Un precio < 45 % de la mediana necesita explicación antes de proponerse.
+      (a.desviacion_pct === null || a.desviacion_pct >= DESVIACION_MUY_BAJA_PCT),
   );
 }
 
@@ -966,13 +983,20 @@ export function construirRevisionAgente(
     .filter(
       (a) =>
         a.relevancia !== "baja" &&
-        (a.etiqueta === "chollo" || a.etiqueta === "sospechoso"),
+        a.desviacion_pct !== null &&
+        a.desviacion_pct <= DESVIACION_A_VERIFICAR_PCT,
     )
     .map((a) => {
       const motivos: string[] = [];
-      if (a.etiqueta === "sospechoso") motivos.push("< 45 % de la mediana: posible estafa, avería o pieza");
-      else if (a.desviacion_pct !== null && a.desviacion_pct <= -35) {
-        motivos.push(`${Math.abs(a.desviacion_pct)} % bajo la mediana: confirma estado, fotos y vendedor antes de llamarlo chollo`);
+      const bajo = Math.abs(a.desviacion_pct as number);
+      const posicion = `${bajo} % bajo la mediana (percentil ${a.percentil_precio})`;
+      if ((a.desviacion_pct as number) < DESVIACION_MUY_BAJA_PCT) {
+        motivos.push(`${posicion}: tan bajo que puede ser estafa, avería, pieza o error de precio`);
+      } else if ((a.desviacion_pct as number) <= -35) {
+        motivos.push(`${posicion}: el precio no dice nada del estado; mira descripción, fotos y vendedor`);
+      }
+      if (a.mismo_precio >= 5) {
+        motivos.push(`${a.mismo_precio} anuncios exactamente a ${a.precio_eur} €: puede ser el suelo del filtro de precio o un precio de reclamo`);
       }
       if (hayGeneraciones && !a.generacion) {
         motivos.push("no declara generación en una muestra con varias: puede ser un modelo antiguo");

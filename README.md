@@ -162,7 +162,7 @@ mercadillo buscar "chaqueta polar Patagonia" --min 30 --max 200 --alt "veste pol
 # 4. Refinar el lote b1 al instante (0 ms, sin red)
 mercadillo filtrar b1 --incluir "11" --max 115 --sin-ruido --solo-ue --orden baratos
 
-# 5. Analizar mediana, P25 y chollos frente a precio nuevo
+# 5. Analizar mediana, P25 y posición de precio frente a precio nuevo
 mercadillo analizar b1 --presupuesto 120 --nuevo 169 --modalidad envio --sin-ruido
 
 # 6. Inspeccionar un finalista (validando fotos)

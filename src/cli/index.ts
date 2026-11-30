@@ -112,7 +112,7 @@ Filtros de búsqueda (preparar, buscar)
 
 Filtro de relevancia en 2 capas
   1. Filtro básico: cada anuncio sale como alta / dudosa / baja (otro modelo, variante Pro/Mini/Ti,
-     capacidad o talla distinta). Los «baja» no entran en la mediana ni se etiquetan como chollo.
+     capacidad o talla distinta). Los «baja» no entran en la mediana.
      Con --criterios se aplican tus reglas (modelos, palabras_clave, obligatorias, variantes_excluidas,
      marcas, capacidad, talla, generacion) en vez de analizar la consulta automáticamente.
   2. Revisión del agente: lee el índice del lote (refs b1.17) y los dudosos, y usa "filtrar --criterios",

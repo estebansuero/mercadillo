@@ -11,7 +11,7 @@
  * - `baja`: otro modelo/variante (Pro, Mini, Ti…), otra capacidad o talla, o un
  *   título que no tiene nada que ver (rellenos de Wallapop cuando hay pocos resultados).
  *
- * Los anuncios `baja` nunca entran en la mediana ni se etiquetan como chollo.
+ * Los anuncios `baja` nunca entran en la mediana ni en las alternativas.
  *
  * Si el agente aporta `criterios_relevancia` (modelos, palabras clave, variantes
  * excluidas…), se aplican esos criterios en lugar de analizar la consulta con

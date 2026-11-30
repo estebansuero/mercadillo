@@ -232,8 +232,8 @@ describe("core/scoring v2", () => {
     assert.equal(esPosibleRuido("iPhone 13 Mini 128GB", "iPhone 13", ["mini"]), true);
   });
 
-  it("exige muestra_valida >= 4 para sospechoso, calcula stats sobre precio_eur limpio y preserva campos enriquecidos", () => {
-    // Muestra de 3 -> NO debe marcar sospechoso
+  it("da la posición de precio sin veredicto, calcula stats sobre precio_eur limpio y preserva campos enriquecidos", () => {
+    // Muestra pequeña: posición de precio, nunca una etiqueta de chollo
     const small = analizarMercado(
       [
         makeListing({ id: "s1", precio_eur: 30 }),
@@ -242,9 +242,11 @@ describe("core/scoring v2", () => {
       ],
       { producto: "Kindle Paperwhite" },
     );
-    assert.equal(small.anuncios.find((a) => a.id === "s1").etiqueta, "chollo");
+    const s1 = small.anuncios.find((a) => a.id === "s1");
+    assert.equal(s1.desviacion_pct, -70);
+    assert.equal(s1.etiqueta, undefined, "ya no hay etiqueta de precio");
 
-    // Muestra >= 4 -> <45% mediana SI marca sospechoso
+    // Muestra >= 4: un precio < 45 % de la mediana no entra en alternativas
     const listings = [
       makeListing({ id: "1", titulo: "Kindle Paperwhite 11gen", precio_eur: 30, garantia: "3 años" }),
       makeListing({ id: "2", titulo: "Kindle Paperwhite 11gen", precio_eur: 75 }),
@@ -269,18 +271,23 @@ describe("core/scoring v2", () => {
     assert.equal(res.estadisticas.p25_eur, 83.5);
 
     const byId = new Map(res.anuncios.map((a) => [a.id, a]));
-    assert.equal(byId.get("1").etiqueta, "sospechoso");
+    assert.equal(byId.get("1").desviacion_pct, -70);
+    assert.equal(byId.get("1").percentil_precio, 0);
+    assert.ok(res.alternativas.every((a) => !a.clave.endsWith(":1")), "un -70 % no se propone sin inspeccionar");
     assert.equal(byId.get("1").garantia, "3 años");
     assert.equal(byId.get("1").imagen_url, "https://cdn.wallapop.com/images/sample.jpg");
     assert.equal(byId.get("1").vendedor_valoracion, 4.9);
-    assert.equal(byId.get("2").etiqueta, "chollo");
-    assert.equal(byId.get("3").etiqueta, "buen_precio");
-    assert.equal(byId.get("4").etiqueta, "en_mercado");
+    assert.equal(byId.get("2").desviacion_pct, -25);
+    assert.equal(byId.get("2").percentil_precio, 14);
+    assert.equal(byId.get("3").desviacion_pct, -8);
+    assert.equal(byId.get("4").desviacion_pct, 0);
+    assert.equal(byId.get("4").percentil_precio, 43);
     assert.equal(byId.get("4").sobrecoste_plataforma_estimado_eur, 8);
     assert.equal(byId.get("4").coste_articulo_mas_comision_eur, 108);
     assert.equal(byId.get("4").envio_pendiente_confirmar, true);
-    assert.equal(byId.get("6").etiqueta, "caro");
-    assert.equal(byId.get("9").etiqueta, "sin_precio");
+    assert.equal(byId.get("6").desviacion_pct, 30);
+    assert.equal(byId.get("9").desviacion_pct, null);
+    assert.equal(byId.get("9").percentil_precio, null);
   });
 });
 

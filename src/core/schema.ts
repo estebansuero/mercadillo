@@ -37,17 +37,6 @@ export const FUENTES_DATOS = [
 export type FuenteDatos = (typeof FUENTES_DATOS)[number];
 export const FuenteDatosSchema = z.enum(FUENTES_DATOS);
 
-export const ETIQUETAS_PRECIO = [
-  "chollo",
-  "buen_precio",
-  "en_mercado",
-  "caro",
-  "sospechoso",
-  "sin_precio",
-  "no_relevante",
-] as const;
-export type EtiquetaPrecio = (typeof ETIQUETAS_PRECIO)[number];
-export const EtiquetaPrecioSchema = z.enum(ETIQUETAS_PRECIO);
 
 export const NIVELES_RELEVANCIA = ["alta", "dudosa", "baja"] as const;
 
