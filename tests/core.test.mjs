@@ -488,3 +488,15 @@ describe("core/session v2", () => {
     assert.equal(lista.lotes[0].id, "b4");
   });
 });
+
+describe("solo venta en persona", () => {
+  it("un anuncio sin envío se paga en mano: sin comisión ni envío aunque se analice en modo envío", async () => {
+    const { calcularCosteEfectivo } = await import("../dist/core/index.js");
+    const conEnvio = calcularCosteEfectivo({ mercado: "wallapop", precio_eur: 150, envio_disponible: true }, "envio");
+    assert.ok(conEnvio.comisiones_eur > 0, "con envío se suma la protección de Wallapop");
+    const enMano = calcularCosteEfectivo({ mercado: "wallapop", precio_eur: 150, envio_disponible: false }, "envio");
+    assert.equal(enMano.comisiones_eur, 0);
+    assert.equal(enMano.envio_eur, 0);
+    assert.equal(enMano.coste_estimado_eur, 150);
+  });
+});

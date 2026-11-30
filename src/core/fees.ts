@@ -20,6 +20,8 @@ export interface CosteEfectivoInput {
   precio_eur: number | null;
   envio_eur?: number | null;
   comisiones_eur?: number | null;
+  /** `false` = el vendedor solo vende en persona (p. ej. Wallapop «Sólo venta en persona»). */
+  envio_disponible?: boolean | null;
 }
 
 export interface CosteEfectivoResultado {
@@ -211,8 +213,12 @@ export function estimarCostePlataforma(
  */
 export function calcularCosteEfectivo(
   anuncio: CosteEfectivoInput,
-  modalidad: ModalidadCompra = "envio",
+  modalidadPedida: ModalidadCompra = "envio",
 ): CosteEfectivoResultado {
+  // Si el anuncio solo admite venta en persona, se paga en mano: sin envío ni la
+  // comisión de compra protegida de la plataforma, aunque se analice en modo envío.
+  const modalidad: ModalidadCompra =
+    anuncio.envio_disponible === false ? "recogida" : modalidadPedida;
   const precio = anuncio.precio_eur ?? null;
   const envioConfirmado = anuncio.envio_eur ?? null;
   const comisionesConfirmadas = anuncio.comisiones_eur ?? null;

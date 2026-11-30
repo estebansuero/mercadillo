@@ -851,9 +851,11 @@ function parsearTarjetaWallapop(card: RawCardDOM): Listing | null {
   const textoCompleto = card.text || "";
   const reservado = /\breservado\b/i.test(textoCompleto) ? true : false;
   const envioDisponible =
-    card.envioFlag === true || /env[ií]o\s+disponible/i.test(textoCompleto)
-      ? true
-      : null;
+    card.envioFlag === false || /s[oó]lo\s+venta\s+en\s+persona/i.test(textoCompleto)
+      ? false
+      : card.envioFlag === true || /env[ií]o\s+disponible/i.test(textoCompleto)
+        ? true
+        : null;
   const ubicacion = limpiarTextoBreve(card.locText, 120);
 
   const descLineas = textoCompleto
@@ -1066,9 +1068,25 @@ async function extraerTarjetasEnPagina(
         const priceEl = card.querySelector<HTMLElement>(
           '[aria-label*="price"], [class*="price"], strong',
         );
-        const shippingIcon = card.querySelector(
-          '[aria-label*="envío" i], [title*="envío" i], [class*="shipping" i], [data-testid*="shipping" i]',
+        // Wallapop marca cada tarjeta con <wallapop-badge badge-type="shippingAvailable">
+        // («Envío disponible») o badge-type="faceToFace" («Sólo venta en persona»). Las dos
+        // comparten la clase CSS «…__shipping…», así que no vale buscar por clase.
+        const badgeEnvio = card.querySelector(
+          'wallapop-badge[badge-type="shippingAvailable"], wallapop-badge[badge-type="faceToFace"]',
         );
+        const tipoBadge = badgeEnvio?.getAttribute("badge-type");
+        const etiquetaEnvio = card.querySelector('[aria-label*="envío" i], [aria-label*="en persona" i]');
+        const textoEnvio = etiquetaEnvio?.getAttribute("aria-label") ?? "";
+        const envioFlag =
+          tipoBadge === "shippingAvailable"
+            ? true
+            : tipoBadge === "faceToFace"
+              ? false
+              : /s[oó]lo venta en persona/i.test(textoEnvio)
+                ? false
+                : /env[ií]o disponible/i.test(textoEnvio)
+                  ? true
+                  : null;
 
         out.push({
           href,
@@ -1077,7 +1095,7 @@ async function extraerTarjetasEnPagina(
           text: card.innerText || "",
           img: img?.getAttribute("src") || img?.getAttribute("data-src") || "",
           priceText: priceEl?.innerText || "",
-          envioFlag: shippingIcon ? true : null,
+          envioFlag,
         });
       }
       return out;

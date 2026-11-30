@@ -693,3 +693,13 @@ describe("términos de los criterios: palabras completas con plural", () => {
     assert.equal(evaluarRelevancia("Sony A7 II", [s]).nivel, "baja");
   });
 });
+
+describe("índice: solo venta en persona", () => {
+  it("marca +mano los anuncios de Wallapop sin envío", () => {
+    const enMano = anuncio("1", "Nintendo Switch OLED", 150, { envio_disponible: false });
+    const conEnvio = anuncio("2", "Nintendo Switch OLED", 160, { envio_disponible: true });
+    const indice = construirIndiceLote([enMano, conEnvio], (x) => x.id, { consultas: ["Nintendo Switch OLED"] });
+    assert.ok(indice.lineas.some((l) => l.startsWith("1 | 150 | A+mano |")));
+    assert.ok(indice.lineas.some((l) => l.startsWith("2 | 160 | A |")));
+  });
+});
