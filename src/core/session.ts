@@ -574,6 +574,19 @@ export function filtrarLotes(entrada: FilterInput): ResultadoFiltrado {
     filtros.busqueda_ids,
   );
 
+  // Los criterios corregidos aquí se guardan en los lotes: el siguiente
+  // analizar_mercado o filtrar_resultados los usa sin tener que repetirlos.
+  if (filtros.criterios_relevancia && lotes.length > 0) {
+    const cache = cargarEstado(Date.now());
+    for (const lote of lotes) {
+      const enCache = cache.lotes.get(lote.id);
+      if (!enCache) continue;
+      enCache.consulta = { ...(enCache.consulta ?? {}), criterios_relevancia: filtros.criterios_relevancia };
+      lote.consulta = enCache.consulta;
+    }
+    guardarEstadoEnDisco(cache);
+  }
+
   // Con varios lotes de productos distintos no se concatenan los nombres: la
   // relevancia acepta el anuncio si encaja con cualquiera de las consultas.
   const consultas: ConsultaRelevancia[] = filtros.criterios_relevancia

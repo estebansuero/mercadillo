@@ -70,7 +70,7 @@ Todos los lotes se guardan en `~/.mercadillo/sesion.json` con **TTL de 24 horas*
 
 ### Paso 4b. Recogida en persona o en tienda (sugerencia)
 
-Cada anuncio trae `entrega`, con dos vías y su coste: `envio` y `en_persona`. Si el usuario dice dónde vive, compara la ubicación del anuncio y **sugiere la recogida cuando esté cerca**, dando los dos precios: ahorra dinero y un envío de paquetería. Es una sugerencia, no un filtro.
+Cada anuncio trae `entrega`, con dos vías y su coste: `envio` y `en_persona`. Es una **nota opcional, no un criterio**: recomienda como siempre (precio, estado, garantía, vendedor) y, solo si sabes dónde vive el usuario y algún finalista está claramente cerca, añade una línea breve («también puedes recogerlo en X por Y €, sin envío») con los dos precios. No reordenes la recomendación por cercanía, no lo repitas en cada anuncio y no lo menciones si nada está cerca o el usuario quiere envío.
 - **Cash Converters**: recogida gratis hoy en la tienda donde está la unidad o en cualquier tienda en 24/48 h, con la misma garantía.
 - **Wallapop** y **Milanuncios**: quedar con el vendedor, pago en mano sin comisión (sin la protección de la plataforma). En Wallapop la ciudad y el código postal salen al inspeccionar; `+mano` = solo vende en persona.
 - **Vinted**: solo vende con envío. Al inspeccionar ves la ubicación del perfil del vendedor; si está cerca, puedes sugerir proponerle quedar por mensaje (sin envío ni tasa, un paquete menos), avisando de que el pago sería fuera de Vinted y sin su protección.

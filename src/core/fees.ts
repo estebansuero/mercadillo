@@ -337,6 +337,18 @@ export function opcionesEntrega(anuncio: OpcionesEntregaInput): OpcionesEntrega 
       ? { posible: false, coste_eur: null, detalle: "el vendedor no hace envíos" }
       : { posible, coste_eur: costeEnvio, detalle: detalleEnvio };
 
+  // Vendedor en otro país: no hay recogida que sugerir a alguien en España.
+  if (anuncio.origen === "ue" || anuncio.origen === "fuera_ue") {
+    return {
+      envio: envio(anuncio.envio_disponible ?? true),
+      en_persona: {
+        posible: false,
+        coste_eur: null,
+        detalle: `vendedor en ${donde ?? "otro país"}: sin recogida en persona desde España`,
+      },
+    };
+  }
+
   switch (anuncio.mercado) {
     case "wallapop":
       return {

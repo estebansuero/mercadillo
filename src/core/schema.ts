@@ -229,7 +229,9 @@ export const SearchQuerySchema = z
       .min(1)
       .max(80)
       .optional()
-      .describe("Ciudad o provincia para filtrar búsquedas"),
+      .describe(
+        "Ciudad o provincia. OJO: solo restringe Milanuncios a esa zona (los demás mercados la ignoran). Para sugerir recogida cerca del usuario no hace falta: compara tú la ubicación de los anuncios y su `entrega`",
+      ),
     orden: OrdenBusquedaSchema.optional().describe(
       "Orden deseado: relevancia, recientes o baratos",
     ),

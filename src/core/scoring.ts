@@ -52,7 +52,9 @@ const FAMILIAS_RUIDO_ACCESORIO: readonly (readonly string[])[] = [
   ["cuadro", "frameset", "frame set", "telaio"],
   ["correa", "correas", "bracciale", "strap", "bracelet"],
   ["pegatina", "pegatinas", "skin", "skins", "vinilo"],
-  ["cuerpo motor", "solo cuerpo", "solo motor", "bloc moteur", "block moteur", "corpo motore", "corpo", "corps", "cuerpo"],
+  // «Cuerpo»/«corpo» a secas es el producto entero en cámaras («Sony A7 III solo
+  // cuerpo»): solo cuentan las formas que no dejan duda (aspiradoras sin accesorios).
+  ["cuerpo motor", "solo motor", "bloc moteur", "block moteur", "corpo motore"],
   ["motor", "moteur", "motore"],
   ["bateria", "baterias", "batterie", "battery", "batteria"],
   ["base de carga", "dock", "docking", "station de charge"],
@@ -66,13 +68,13 @@ const FAMILIAS_RUIDO_ACCESORIO: readonly (readonly string[])[] = [
  * o precedidos de «solo/only/seulement».
  */
 const RUIDO_SOLO_AL_INICIO = new Set([
-  "cuerpo", "motor", "moteur", "motore", "bateria", "baterias", "batterie", "battery",
+  "motor", "moteur", "motore", "bateria", "baterias", "batterie", "battery",
   "batteria", "base de carga", "dock", "docking", "station de charge", "empunadura",
   "mango", "accesorios", "accesorio", "accessoires", "accessori", "accessories",
   "mando", "mandos", "joystick", "cabezal", "cabezales",
   "cepillo", "cepillos", "brosse", "spazzola", "soporte", "soportes", "cuadro",
   "frameset", "frame set", "telaio", "correa", "correas", "bracciale", "strap",
-  "bracelet", "corpo", "corps", "skin", "skins", "vinilo",
+  "bracelet", "skin", "skins", "vinilo",
 ]);
 
 export const PALABRAS_RUIDO_DEFECTO = FAMILIAS_RUIDO_DEFECTO.flat();

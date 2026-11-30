@@ -148,6 +148,9 @@ export function formatearRevision(revision: RevisionAgente | undefined): string[
   const lineas: string[] = ["", "**Revisión del agente (capa 2 del filtro):** " + revision.instrucciones];
   if (revision.dudosos.length > 0) {
     lineas.push("", "_Dudosos (decide: `aceptar_ids` / `descartar_ids`):_");
+    if (revision.dudosos.length > 20) {
+      lineas.push("_(se listan 20; el resto está en el índice con nivel D)_");
+    }
     for (const d of revision.dudosos.slice(0, 20)) {
       lineas.push(
         `- \`${d.clave}\` ${formatearEuros(d.precio_eur)} — ${truncar(d.titulo, 80)} _(${d.motivos.join("; ")})_`,
@@ -220,7 +223,9 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       a.mercado,
       formatearEuros(a.precio_eur),
       formatearArtMasComision(a),
-      formatearEnvioHonesto(a.envio_confirmado_eur, a.envio_pendiente_confirmar),
+      a.envio_disponible === false
+        ? "no (solo en mano)"
+        : formatearEnvioHonesto(a.envio_confirmado_eur, a.envio_pendiente_confirmar),
       formatearEnPersona(a.entrega.en_persona),
       posicion,
       a.relevancia === "alta"

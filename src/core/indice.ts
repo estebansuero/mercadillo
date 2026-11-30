@@ -59,7 +59,9 @@ function formatearUbicacion(ubicaciones: Set<string>): string {
     const u = [...ubicaciones][0];
     return u.length > 24 ? `${u.slice(0, 23)}…` : u;
   }
-  return `${ubicaciones.size} sitios`;
+  // Grupos de la misma cadena (Cash Converters): en qué tiendas hay unidades.
+  const lista = [...ubicaciones].sort((a, b) => a.localeCompare(b, "es"));
+  return `${lista.slice(0, 40).join(", ")}${lista.length > 40 ? ` +${lista.length - 40} más` : ""}`;
 }
 
 /** Estado declarado en la tarjeta («Muy bueno», «Usado»…), corto; «-» si no hay. */

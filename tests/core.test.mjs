@@ -540,3 +540,12 @@ describe("envío desde fuera de la UE", () => {
     assert.equal(es.envio.coste_eur, 720);
   });
 });
+
+describe("recogida con vendedores de otro país", () => {
+  it("no sugiere quedar con un vendedor de Italia o Francia", async () => {
+    const { opcionesEntrega } = await import("../dist/core/index.js");
+    const it = opcionesEntrega({ mercado: "vinted", precio_eur: 650, ubicacion: "Molfetta, Italia", origen: "ue" });
+    assert.equal(it.en_persona.posible, false);
+    assert.match(it.en_persona.detalle, /sin recogida/);
+  });
+});

@@ -18,6 +18,8 @@ import {
   limpiarSesion,
   ListingSchema,
   resolverReferencia,
+  consultasDeLotes,
+  obtenerLotes,
 } from "../dist/core/index.js";
 import {
   construirTareas,
@@ -558,12 +560,12 @@ describe("índice compacto del lote (el agente ve todo)", () => {
 describe("la decisión del agente manda sobre el detector de accesorios", () => {
   it("aceptar un anuncio anula su marca de posible ruido", () => {
     const anuncios = [
-      anuncio("1", "Cuerpo Sony A7 III", 700),
-      anuncio("2", "Sony A7 III", 750),
-      anuncio("3", "Sony A7 III", 800),
-      anuncio("4", "Sony A7 III", 850),
+      anuncio("1", "Cuerpo motor Dyson V11", 200),
+      anuncio("2", "Dyson V11 Absolute", 250),
+      anuncio("3", "Dyson V11 Absolute", 260),
+      anuncio("4", "Dyson V11 Absolute", 270),
     ];
-    const opts = { producto: "Sony A7 III", consultas: ["Sony A7 III"] };
+    const opts = { producto: "Dyson V11", consultas: ["Dyson V11"] };
     const sin = analizarMercado(anuncios, opts);
     assert.equal(sin.anuncios.find((a) => a.id === "1").posible_ruido, true);
     const con = analizarMercado(anuncios, { ...opts, aceptados: new Set(["wallapop:1"]) });
@@ -676,7 +678,7 @@ describe("fallos de la prueba completa con agentes", () => {
       });
     const lista = [cc("A", "Madrid"), cc("B", "Leganés"), cc("C", "Madrid"), cc("D", "Málaga"), cc("E", "Madrid"), cc("F", "Parla")];
     const indice = construirIndiceLote(lista, (x) => x.id, { consultas: ["nintendo switch oled"] });
-    assert.equal(indice.lineas[0], "A,B,C +3 | 196.95 | A+g | cc | Usado | 4 sitios | nintendo switch oled");
+    assert.equal(indice.lineas[0], "A,B,C +3 | 196.95 | A+g | cc | Usado | Leganés, Madrid, Málaga, Parla | nintendo switch oled");
     const uno = construirIndiceLote([cc("Z", "Parla")], (x) => x.id, { consultas: ["nintendo switch oled"] });
     assert.equal(uno.lineas[0], "Z | 196.95 | A+g | cc | Usado | Parla | nintendo switch oled");
   });
@@ -721,5 +723,36 @@ describe("filtrar: orden y alcance del índice", () => {
     const ind = construirIndiceParaLotes(lote.anuncios, [lote], { consultas: ["Roland TR-8S"] }, 100, "anuncios que pasan tus filtros");
     assert.equal(ind.alcance, "anuncios que pasan tus filtros");
     assert.equal(construirIndiceParaLotes(lote.anuncios, [lote], { consultas: ["Roland TR-8S"] }, 100).alcance, "lote completo");
+  });
+});
+
+describe("tercera prueba con agentes Haiku", () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-e2e3-"));
+    process.env.MERCADILLO_SESSION_FILE = path.join(tmp, "sesion.json");
+    limpiarSesion();
+  });
+  afterEach(() => {
+    delete process.env.MERCADILLO_SESSION_FILE;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("«solo cuerpo» no es un accesorio; «cuerpo motor» sí", () => {
+    assert.equal(detectarRuido("Sony A7 III solo cuerpo", "Sony A7 III").es_ruido, false);
+    assert.equal(detectarRuido("Cuerpo Sony A7 III", "Sony A7 III").es_ruido, false);
+    assert.equal(detectarRuido("sony alpha A7 iii solo corpo", "Sony A7 III").es_ruido, false);
+    assert.equal(detectarRuido("Cuerpo motor Dyson V11", "Dyson V11").es_ruido, true);
+  });
+
+  it("los criterios corregidos en filtrar se guardan en el lote", () => {
+    const lote = guardarLote([anuncio("1", "Sony Alpha 7 III", 700)], {
+      producto: "Sony A7 III",
+      consulta: { producto: "Sony A7 III", criterios_relevancia: { modelos: ["a7 iii"] } },
+    });
+    const nuevos = { modelos: ["a7 iii", "alpha 7 iii"] };
+    filtrarLotes({ busqueda_ids: [lote.id], criterios_relevancia: nuevos });
+    const consultas = consultasDeLotes(obtenerLotes([lote.id]).lotes);
+    assert.deepEqual(consultas, [nuevos]);
   });
 });
