@@ -258,6 +258,10 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       const buscarTool = toolsList.result.tools.find((t) => t.name === "buscar_anuncios");
       const inspTool = toolsList.result.tools.find((t) => t.name === "inspeccionar_anuncio");
       assert.ok(buscarTool.inputSchema.properties.modo_navegador);
+      assert.ok(
+        buscarTool.inputSchema.required.includes("criterios_relevancia"),
+        "el agente debe pensar qué es el producto antes de buscar",
+      );
       assert.ok(inspTool.inputSchema.properties.modo_navegador);
 
       // 3. prompts/list -> 3 prompts + prompts/get for buscar_por_imagen

@@ -185,7 +185,9 @@ const BuscarInputSchema = z.object({
     .max(MERCADOS.length)
     .optional()
     .describe("Mercados donde lanzar consultas_alternativas (por defecto solo vinted; eBay limita por IP con pocas peticiones)"),
-  criterios_relevancia: CriteriosRelevanciaSchema.optional(),
+  criterios_relevancia: CriteriosRelevanciaSchema.describe(
+    "OBLIGATORIO. Reglas de qué cuenta como el producto pedido, que redactas TÚ antes de buscar: modelos (códigos, con alternativas «a|b»), palabras_clave, obligatorias, variantes_excluidas (otros modelos, piezas, negaciones como «no oled»), marcas, capacidad, talla, generacion. Mercadillo las usa para decidir qué entra en la mediana y si sigue paginando; las corriges luego en filtrar_resultados sin volver a buscar. Ej. Switch OLED: {palabras_clave:['switch'], obligatorias:['oled'], marcas:['nintendo'], variantes_excluidas:['lite','no oled']}",
+  ),
   max_resultados: MaxResultadosCampo,
   max_indice: MaxIndiceCampo,
 });
