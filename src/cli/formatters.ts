@@ -308,7 +308,7 @@ export function formatearBusqueda(
   const cabeceras = [
     "Mercado",
     "Precio",
-    `Art.+Com. (${datos.analisis.modalidad})`,
+    `Precio + comisión plataforma (${datos.analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
     "vs mediana · percentil",
     "Relev.",
@@ -534,7 +534,7 @@ export function formatearAnalisis(
   const cabeceras = [
     "Mercado",
     "Precio",
-    `Art.+Com. (${analisis.modalidad})`,
+    `Precio + comisión plataforma (${analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
     "vs mediana · percentil",
     "Relev.",
@@ -602,7 +602,7 @@ export function formatearFiltrado(
   const cabeceras = [
     "Mercado",
     "Precio",
-    `Art.+Com. (${analisis.modalidad})`,
+    `Precio + comisión plataforma (${analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
     "vs mediana · percentil",
     "Relev.",
@@ -698,7 +698,7 @@ export function formatearComparacion(
     "Mercado",
     "Precio",
     "Comisión",
-    "Art.+Com.",
+    "Precio + comisión plataforma",
     "Envío",
     "Total conf.",
     "Presup.",
@@ -740,7 +740,7 @@ export function formatearEstimacion(
     "Modalidad",
     "Precio",
     "Comisión est.",
-    "Art.+Com.",
+    "Precio + comisión plataforma",
     "Envío",
     "Total conf.",
   ];
