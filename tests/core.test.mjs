@@ -500,3 +500,32 @@ describe("solo venta en persona", () => {
     assert.equal(enMano.coste_estimado_eur, 150);
   });
 });
+
+describe("opciones de entrega: con envío y en persona / tienda", () => {
+  it("da las dos vías con su coste según la plataforma", async () => {
+    const { opcionesEntrega } = await import("../dist/core/index.js");
+    const cc = opcionesEntrega({ mercado: "cashconverters", precio_eur: 176.95, ubicacion: "Parla" });
+    assert.equal(cc.envio.coste_eur, 176.95, "Cash Converters envía gratis desde 50 €");
+    assert.equal(cc.en_persona.posible, true);
+    assert.match(cc.en_persona.detalle, /tienda de Parla/);
+
+    const cc30 = opcionesEntrega({ mercado: "cashconverters", precio_eur: 30, ubicacion: "Parla" });
+    assert.equal(cc30.envio.coste_eur, null, "por debajo de 50 € el envío está pendiente");
+    assert.equal(cc30.en_persona.coste_eur, 30);
+
+    const wa = opcionesEntrega({ mercado: "wallapop", precio_eur: 150, envio_disponible: true, ubicacion: "Pozuelo de Alarcón (28224)" });
+    assert.equal(wa.en_persona.coste_eur, 150, "en mano sin comisión");
+    assert.match(wa.en_persona.detalle, /28224/);
+    const waMano = opcionesEntrega({ mercado: "wallapop", precio_eur: 150, envio_disponible: false });
+    assert.equal(waMano.envio.posible, false);
+
+    const vi = opcionesEntrega({ mercado: "vinted", precio_eur: 48, ubicacion: "Madrid, España" });
+    assert.equal(vi.en_persona.posible, null, "en Vinted es una propuesta al vendedor");
+    assert.equal(vi.en_persona.coste_eur, 48);
+    assert.match(vi.en_persona.detalle, /fuera de Vinted/);
+
+    const eb = opcionesEntrega({ mercado: "ebay", precio_eur: 700, envio_eur: 0 });
+    assert.equal(eb.envio.coste_eur, 700);
+    assert.equal(eb.en_persona.posible, null);
+  });
+});

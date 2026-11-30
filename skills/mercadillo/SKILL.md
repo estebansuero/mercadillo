@@ -73,6 +73,14 @@ Si no tienes Mercadillo instalado, usa el buscador web integrado del chat:
 
 ---
 
+## Recogida en persona o en tienda (sugerencia)
+
+Cada anuncio trae `entrega`, con dos vías y su coste: `envio` y `en_persona`. Si el usuario dice dónde vive, compara la ubicación del anuncio y **sugiere la recogida cuando esté cerca**, dando los dos precios: ahorra dinero y un envío de paquetería. Es una sugerencia, no un filtro.
+- **Cash Converters**: recogida gratis hoy en la tienda donde está la unidad o en cualquier tienda en 24/48 h, con la misma garantía.
+- **Wallapop** y **Milanuncios**: quedar con el vendedor, pago en mano sin comisión (sin la protección de la plataforma). En Wallapop la ciudad y el código postal salen al inspeccionar; `+mano` = solo vende en persona.
+- **Vinted**: solo vende con envío. Al inspeccionar ves la ubicación del perfil del vendedor; si está cerca, puedes sugerir proponerle quedar por mensaje (sin envío ni tasa, un paquete menos), avisando de que el pago sería fuera de Vinted y sin su protección.
+- **eBay**: solo si la ficha ofrece «recogida en persona».
+
 ## Formato de respuesta recomendado
 
 - **Referencia de mercado**: mediana / rango típico sobre precio limpio (y ahorro frente a nuevo/reacondicionado si aplica).

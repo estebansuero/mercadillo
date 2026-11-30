@@ -3,6 +3,8 @@ import {
   PATRON_REFERENCIA,
   resolverReferencia,
   calcularCosteEfectivo,
+  opcionesEntrega,
+  type OpcionesEntrega,
   estimarCostePlataforma,
   InspectInputSchema,
   type EstimacionCostePlataforma,
@@ -71,6 +73,8 @@ export interface ResultadoInspeccionAnuncio {
   modo_navegador_usado: ModoNavegadorEfectivo | null;
   anuncio: Listing | null;
   estimacion_coste: EstimacionCostePlataforma | null;
+  /** Comprar con envío o en persona / en tienda, con el coste de cada vía. */
+  entrega?: OpcionesEntrega;
   imagenes_adjuntas: ImagenAdjunta[];
   imagenes_omitidas: ImagenOmitida[];
   error: string | null;
@@ -468,6 +472,10 @@ async function inspeccionarAnuncioSinPresupuesto(
     modo_navegador_usado: modoNavegadorUsado,
     anuncio,
     estimacion_coste,
+    entrega: opcionesEntrega({
+      ...anuncio,
+      envio_eur: anuncio.envio_eur ?? estimacion_coste?.envio_confirmado_eur ?? null,
+    }),
     imagenes_adjuntas,
     imagenes_omitidas,
     error: null,

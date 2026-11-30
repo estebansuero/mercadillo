@@ -2,7 +2,9 @@ import {
   aCentimos,
   calcularCosteEfectivo,
   desdeCentimos,
+  opcionesEntrega,
   redondearEuros,
+  type OpcionesEntrega,
 } from "./fees.js";
 import type { IndiceLote } from "./indice.js";
 import type { Listing, ModalidadCompra } from "./schema.js";
@@ -289,6 +291,8 @@ export interface AnuncioAnalizado extends Listing {
   coste_es_estimado: boolean;
   dentro_presupuesto: boolean | null;
   ahorro_vs_nuevo_eur: number | null;
+  /** Comprar con envío o en persona / en tienda, con el coste de cada vía. */
+  entrega: OpcionesEntrega;
 }
 
 export interface GrupoGeneracion {
@@ -758,6 +762,7 @@ export function analizarMercado(
       coste_es_estimado: coste.estimado,
       dentro_presupuesto: dentroPresupuesto,
       ahorro_vs_nuevo_eur: ahorroVsNuevo,
+      entrega: opcionesEntrega(anuncio),
     });
   }
 

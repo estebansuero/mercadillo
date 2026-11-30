@@ -1779,11 +1779,16 @@ export function extraerDetalleWallapopDeNextData(
   const locBreadMatch = dom.bodyText.match(
     /Inicio\/\s*[^/\n]+\/\s*([^/\n]{2,60})\//,
   );
-  const ubicacion =
-    limpiarTextoBreve(
-      typeof locObj?.city === "string" ? locObj.city : null,
-      120,
-    ) ?? limpiarTextoBreve(locBreadMatch?.[1], 120);
+  // Ciudad y código postal: el agente los compara con dónde vive el usuario para
+  // sugerir quedar en persona.
+  const cp =
+    typeof locObj?.postalCode === "string" || typeof locObj?.postalCode === "number"
+      ? String(locObj.postalCode).trim()
+      : "";
+  const ciudad =
+    limpiarTextoBreve(typeof locObj?.city === "string" ? locObj.city : null, 120) ??
+    limpiarTextoBreve(locBreadMatch?.[1], 120);
+  const ubicacion = ciudad && /^\d{5}$/.test(cp) ? `${ciudad} (${cp})` : ciudad;
 
   const flagsObj = item?.flags as { reserved?: unknown; sold?: unknown } | undefined;
   const reservedObj = item?.reserved as { flag?: unknown } | boolean | undefined;
@@ -2120,6 +2125,19 @@ export async function inspeccionarEnNavegador(
             }
           }
 
+          // Vinted: id del vendedor para leer su ubicación en el perfil.
+          let vendedorId = "";
+          for (const a of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+            const href = a.getAttribute("href") || "";
+            const m =
+              href.match(/receiver_id=(\d+)/) ??
+              (/\/member\/(?:signup|login)/i.test(href) ? null : href.match(/\/member\/(\d+)/));
+            if (m?.[1]) {
+              vendedorId = m[1];
+              break;
+            }
+          }
+
           return {
             jsonLds,
             nextData,
@@ -2128,6 +2146,7 @@ export async function inspeccionarEnNavegador(
             bodyText,
             imgs,
             seller,
+            vendedorId,
             ebayShipping,
             ebayCondition,
             ebaySeller,
@@ -2268,6 +2287,20 @@ export async function inspeccionarEnNavegador(
             /Ubicado en:\s*([^.\n]{2,90}?)(?:Entrega:|Las\s+|$)/i,
           );
           ubicacion = limpiarTextoBreve(mLoc?.[1], 120);
+        } else if (identificado.mercado === "vinted" && dom.vendedorId) {
+          // La ficha de Vinted no dice dónde está el vendedor; su perfil sí («Francia»,
+          // «Madrid, España»…). Sirve al agente para sugerir quedar si está cerca.
+          try {
+            await page.goto(`https://www.vinted.es/member/${dom.vendedorId}`, {
+              waitUntil: "domcontentloaded",
+              timeout: 15_000,
+            });
+            const perfil = await page.evaluate(() => (document.body?.innerText || "").slice(0, 3000));
+            const mPerfil = perfil.match(/Sobre m[ií]:\s*\n\s*([^\n]{2,80})/i);
+            ubicacion = limpiarTextoBreve(mPerfil?.[1], 120);
+          } catch {
+            // Sin ubicación: el agente lo verá como desconocida.
+          }
         }
 
         let vendedor = limpiarTextoBreve(dom.seller, 120);

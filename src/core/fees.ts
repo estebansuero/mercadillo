@@ -278,3 +278,101 @@ export function calcularCosteEfectivo(
     nota: estimacion?.nota ?? null,
   };
 }
+
+// ─── Opciones de entrega: con envío y en persona / en tienda ─────────────────
+
+export interface OpcionEntrega {
+  /** true sí, false no, null no se sabe sin inspeccionar la ficha. */
+  posible: boolean | null;
+  /** Coste total para el comprador por esta vía (null si falta un dato, p. ej. el envío). */
+  coste_eur: number | null;
+  /** Dónde y en qué condiciones (texto para el agente y el usuario). */
+  detalle: string;
+}
+
+export interface OpcionesEntrega {
+  envio: OpcionEntrega;
+  en_persona: OpcionEntrega;
+}
+
+export interface OpcionesEntregaInput extends CosteEfectivoInput {
+  mercado: Mercado;
+  ubicacion?: string | null;
+}
+
+/**
+ * Las dos formas de comprar un anuncio y lo que cuesta cada una. Son datos por
+ * plataforma, sin decidir nada: el agente compara la ubicación con la del usuario
+ * y sugiere la recogida si le compensa, dando los dos precios.
+ */
+export function opcionesEntrega(anuncio: OpcionesEntregaInput): OpcionesEntrega {
+  const precio = anuncio.precio_eur;
+  const donde = anuncio.ubicacion?.trim() || null;
+  const conEnvio = calcularCosteEfectivo({ ...anuncio, envio_disponible: true }, "envio");
+  const costeEnvio = conEnvio.coste_estimado_eur;
+  const detalleEnvio =
+    costeEnvio !== null
+      ? `precio + envío + comisión${conEnvio.estimado ? " (orientativo)" : ""}`
+      : `precio + comisión ${conEnvio.coste_articulo_mas_comision_eur ?? "?"} € + envío pendiente de confirmar en la ficha`;
+  const envio = (posible: boolean | null): OpcionEntrega =>
+    posible === false
+      ? { posible: false, coste_eur: null, detalle: "el vendedor no hace envíos" }
+      : { posible, coste_eur: costeEnvio, detalle: detalleEnvio };
+
+  switch (anuncio.mercado) {
+    case "wallapop":
+      return {
+        envio: envio(anuncio.envio_disponible ?? null),
+        en_persona: {
+          posible: true,
+          coste_eur: precio,
+          detalle:
+            (anuncio.envio_disponible === false ? "solo venta en persona" : "quedando con el vendedor") +
+            (donde ? ` en ${donde}` : " (ubicación en la ficha)") +
+            ": pago en mano, sin comisión ni la protección de Wallapop",
+        },
+      };
+    case "milanuncios":
+      return {
+        envio: envio(anuncio.envio_disponible ?? null),
+        en_persona: {
+          posible: true,
+          coste_eur: precio,
+          detalle: `trato en persona${donde ? ` en ${donde}` : ""}: pago en mano, sin intermediario`,
+        },
+      };
+    case "cashconverters":
+      return {
+        envio: envio(true),
+        en_persona: {
+          posible: true,
+          coste_eur: precio,
+          detalle: `recogida gratis${donde ? ` hoy en la tienda de ${donde}` : ""} o en cualquier tienda en 24/48 h, con la misma garantía`,
+        },
+      };
+    case "vinted":
+      // Vinted solo vende con envío. Si el vendedor está cerca, quedar ahorra el envío
+      // y la tasa (y un paquete menos), pero es un acuerdo fuera de la plataforma.
+      return {
+        envio: envio(true),
+        en_persona: {
+          posible: null,
+          coste_eur: precio,
+          detalle:
+            (donde
+              ? `vendedor en ${donde}: si te queda cerca, puedes proponerle quedar por mensaje`
+              : "Vinted no da la ubicación en la búsqueda (inspecciona la ficha para verla); si el vendedor está cerca, puedes proponerle quedar por mensaje") +
+            ": te ahorras el envío y la tasa de Vinted y un paquete menos, pero pagarías fuera de Vinted y sin su protección",
+        },
+      };
+    case "ebay":
+      return {
+        envio: envio(anuncio.envio_disponible ?? true),
+        en_persona: {
+          posible: null,
+          coste_eur: null,
+          detalle: "solo si la ficha ofrece «recogida en persona» (poco habitual)",
+        },
+      };
+  }
+}

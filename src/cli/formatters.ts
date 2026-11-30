@@ -9,6 +9,7 @@ import type {
   Mercado,
   ResultadoComparacion,
   ResultadoFiltrado,
+  OpcionEntrega,
 } from "../core/index.js";
 import type {
   EstadoSaludFuentes,
@@ -185,6 +186,13 @@ export function formatearRevision(revision: RevisionAgente | undefined): string[
   return lineas;
 }
 
+/** «150 €», «~150 € (a acordar)», «no» o «?» según la opción de entrega en persona. */
+export function formatearEnPersona(op: OpcionEntrega): string {
+  if (op.posible === false) return "no";
+  if (op.coste_eur === null) return "?";
+  return op.posible === true ? formatearEuros(op.coste_eur) : `~${formatearEuros(op.coste_eur)} (a acordar)`;
+}
+
 function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
   return anuncios.map((a) => {
     const posicion = formatearPosicionPrecio(a);
@@ -213,6 +221,7 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       formatearEuros(a.precio_eur),
       formatearArtMasComision(a),
       formatearEnvioHonesto(a.envio_confirmado_eur, a.envio_pendiente_confirmar),
+      formatearEnPersona(a.entrega.en_persona),
       posicion,
       a.relevancia === "alta"
         ? "alta"
@@ -310,6 +319,7 @@ export function formatearBusqueda(
     "Precio",
     `Precio + comisión plataforma (${datos.analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
+    "En persona / tienda",
     "vs mediana · percentil",
     "Relev.",
     "Ruido",
@@ -456,6 +466,13 @@ export function formatearInspeccion(
   if (resultado.desde_cache_inspeccion) {
     lineas.push("- Nota: ficha reutilizada de una inspección de hace menos de 30 min (no gasta presupuesto).");
   }
+  if (resultado.entrega) {
+    const { envio, en_persona } = resultado.entrega;
+    lineas.push(
+      `- Con envío: ${envio.posible === false ? "no" : envio.coste_eur !== null ? `**${formatearEuros(envio.coste_eur)}**` : "pendiente"} (${envio.detalle})`,
+      `- En persona / tienda: ${en_persona.posible === false ? "no" : en_persona.coste_eur !== null ? `**${formatearEuros(en_persona.coste_eur)}**` : "?"} (${en_persona.detalle})`,
+    );
+  }
   lineas.push(...lineaPresupuesto(resultado));
   if (resultado.detalle_parcial) {
     lineas.push(
@@ -536,6 +553,7 @@ export function formatearAnalisis(
     "Precio",
     `Precio + comisión plataforma (${analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
+    "En persona / tienda",
     "vs mediana · percentil",
     "Relev.",
     "Ruido",
@@ -604,6 +622,7 @@ export function formatearFiltrado(
     "Precio",
     `Precio + comisión plataforma (${analisis.modalidad === "envio" ? "compra con envío" : "recogida en mano"})`,
     "Envío",
+    "En persona / tienda",
     "vs mediana · percentil",
     "Relev.",
     "Ruido",
