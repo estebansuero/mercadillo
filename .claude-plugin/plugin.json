@@ -1,6 +1,6 @@
 {
   "name": "mercadillo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Busca, filtra, inspecciona (con fotos) y compara segunda mano en España (Wallapop, Vinted, eBay España, Cash Converters y Milanuncios) sin claves de API.",
   "author": {
     "name": "estebansuero",

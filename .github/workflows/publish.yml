@@ -1,4 +1,4 @@
-name: Publicar en npm
+name: Publicar en npm y MCP Registry
 
 on:
   release:
@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
   id-token: write
+
+env:
+  MCP_PUBLISHER_VERSION: v1.8.21
 
 jobs:
   publish:
@@ -31,11 +34,13 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const pkgJson = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const pkg = pkgJson.version;
             const files = [
               "plugin.json",
               ".claude-plugin/plugin.json",
               ".claude-plugin/marketplace.json",
+              "server.json",
             ];
             for (const f of files) {
               const data = JSON.parse(fs.readFileSync(f, "utf8"));
@@ -44,6 +49,15 @@ jobs:
                 console.error(`Versión desincronizada en ${f}: ${v} !== ${pkg}`);
                 process.exit(1);
               }
+            }
+            const server = JSON.parse(fs.readFileSync("server.json", "utf8"));
+            if (server.name !== pkgJson.mcpName) {
+              console.error(`server.json name (${server.name}) !== package.json mcpName (${pkgJson.mcpName})`);
+              process.exit(1);
+            }
+            if (server.packages?.[0]?.version !== pkg) {
+              console.error(`server.json packages[0].version (${server.packages?.[0]?.version}) !== ${pkg}`);
+              process.exit(1);
             }
             const tag = process.env.RELEASE_TAG;
             if (tag && tag !== `v${pkg}`) {
@@ -72,3 +86,44 @@ jobs:
             npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
           fi
           npm publish --provenance --access public
+
+      - name: Esperar disponibilidad en npm
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          for i in $(seq 1 12); do
+            if npm view "mercadillo@${VERSION}" mcpName 2>/dev/null | grep -q "io.github.estebansuero/mercadillo"; then
+              echo "mercadillo@${VERSION} disponible en npm con mcpName."
+              exit 0
+            fi
+            echo "Esperando propagación en npm ($i/12)..."
+            sleep 5
+          done
+          echo "Aviso: no se pudo confirmar mcpName todavía en npm, continuando igualmente."
+
+      - name: Instalar cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Descargar y verificar mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Autenticar y publicar en el Official MCP Registry
+        run: |
+          set -euo pipefail
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

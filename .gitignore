@@ -3,6 +3,7 @@ dist/
 .env
 .env.*
 *.tsbuildinfo
+.mcpregistry_*
 
 # Vídeo de presentación (todo: proyectos, audio, logos y renders). No se sube al repo.
 video/

@@ -1,6 +1,7 @@
 {
   "name": "mercadillo",
-  "version": "0.2.0",
+  "mcpName": "io.github.estebansuero/mercadillo",
+  "version": "0.2.1",
   "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
   "author": {
     "name": "estebansuero",
