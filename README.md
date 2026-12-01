@@ -14,7 +14,7 @@
 
 ---
 
-## ¿Qué puedes pedirle a tu agente?
+## Uso / Usage
 
 Una vez conectado como MCP (o vía CLI), simplemente háblale normal:
 
@@ -26,7 +26,7 @@ Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, 
 
 ---
 
-## Instalación rápida
+## Instalación / Installation
 
 **Requisitos:** [Node.js 22 o superior](https://nodejs.org/) y tener instalado **Chrome, Edge, Chromium o Brave** (Mercadillo reutiliza tu navegador local en segundo plano para Wallapop, Vinted y eBay; no descarga ningún Chromium de 300 MB).
 
