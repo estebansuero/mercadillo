@@ -28,7 +28,7 @@ Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, 
 
 ## Instalación / Installation
 
-**Requisitos:** [Node.js 22 o superior](https://nodejs.org/) y tener instalado **Chrome, Edge, Chromium o Brave** (Mercadillo reutiliza tu navegador local en segundo plano para Wallapop, Vinted y eBay; no descarga ningún Chromium de 300 MB).
+**Requisitos:** [Node.js 22 o superior](https://nodejs.org/) y tener instalado **Chrome, Edge, Chromium o Brave** (Mercadillo reutiliza solo el ejecutable en un perfil temporal limpio que se borra al cerrar —sin cookies, extensiones ni cuentas abiertas— para no descargar un Chromium de 300 MB).
 
 ### Opción 1 — Que lo instale tu propio agente *(la más fácil)*
 
@@ -126,7 +126,7 @@ Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo
 | **Cash Converters** | HTTP directo (~0,5 s) | Electrónica, telefonía, consolas y hogar con **3 años de garantía** y envío gratis a partir de 50 €. |
 | **Milanuncios** | HTTP directo (~0,5 s) | Búsqueda por localidad, descripción y vendedor; ritmo conservador y caché local para evitar límites por IP. |
 
-> **Sin claves ni trucos anti-bot:** Mercadillo solo usa HTTP estándar (`fetch`) y tu propio navegador local en segundo plano (sin robar el foco). Nunca resuelve ni esquiva CAPTCHAs; si una plataforma limita temporalmente tu IP, lo indica con honestidad, respeta un enfriamiento automático y ofrece respaldo con la caché local o consultas `site:`.
+> **Solo lectura, sin claves ni trucos anti-bot:** Mercadillo únicamente consulta páginas públicas con HTTP estándar (`fetch`) y el ejecutable del navegador en un perfil temporal aislado (en segundo plano, sin robar el foco ni acceder a tus sesiones). Ninguna herramienta inicia sesión, envía mensajes a vendedores ni realiza compras. Nunca resuelve ni esquiva CAPTCHAs; si una plataforma limita temporalmente tu IP, lo indica con honestidad, respeta un enfriamiento automático y ofrece respaldo con la caché local o consultas `site:`.
 
 ---
 
