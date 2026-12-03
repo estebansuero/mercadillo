@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { registrarPrompts } from "./prompts.js";
 import { registrarHerramientas } from "./tools.js";
+import { registrarRecursosUi } from "./ui.js";
 
 function leerVersion(): string {
   try {
@@ -22,6 +23,7 @@ export function crearServidorMcp(): McpServer {
     name: "mercadillo",
     version: leerVersion(),
   });
+  registrarRecursosUi(server);
   registrarHerramientas(server);
   registrarPrompts(server);
   return server;

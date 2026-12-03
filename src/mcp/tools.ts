@@ -3,6 +3,7 @@ import * as z from "zod/v4";
 import {
   aceptarAnuncios,
   analizarMercado,
+  buscarAnuncioEnSesion,
   compararAnuncios,
   construirRevisionAgente,
   consultasDeLotes,
@@ -12,6 +13,7 @@ import {
   NIVELES_RELEVANCIA,
   obtenerAceptados,
   ProfundidadSchema,
+  resolverReferencia,
   type AnalisisMercado,
   CompareListingItemSchema,
   filtrarLotes,
@@ -30,6 +32,7 @@ import {
   OrdenBusquedaSchema,
   type ConsultaRelevancia,
   type Listing,
+  type Mercado,
   type SearchQuery,
 } from "../core/index.js";
 import {
@@ -38,6 +41,7 @@ import {
   estadoPresupuestoInspeccion,
   identificarAnuncio,
   inspeccionarAnuncio,
+  leerCacheInspeccion,
   MERCADOS_REGISTRY,
   obtenerUrlSearxng,
   prepararBusqueda,
@@ -55,6 +59,23 @@ import {
   formatearSalud,
   resumirInspeccionSinBase64,
 } from "../cli/formatters.js";
+import { TARJETAS_TOOL_META } from "./ui.js";
+
+/** Recordatorio para el agente: cerrar con tarjetas visuales cuando proponga anuncios. */
+/** Quita del título de las tarjetas referencias internas («lote b4», «(b4.2)»)
+ * que el agente a veces copia: al usuario no le dicen nada. */
+export function limpiarTituloTarjetas(titulo: string | undefined): string {
+  if (!titulo) return "";
+  return titulo
+    .replace(/\s*[·•|,;:\-–—]?\s*\(?\s*lotes?\s+b\d+(?:\s*(?:,|y)\s*b\d+)*(?:\s*\))?/gi, "")
+    .replace(/\s*(?:[·•|,;:\-–—]\s*|\()b\d+(?:\.\d+)?\)?(?=\s*(?:[·•|,;:\-–—]|$))/gi, "")
+    .replace(/^\s*[·•|,;:\-–—]\s*/, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+const PISTA_MOSTRAR_ANUNCIOS =
+  "\n\n_Cuando tengas los anuncios que vas a recomendar para comprar, termina con una sola llamada a `mostrar_anuncios` (sus `refs`, en el orden de tu recomendación) para que el usuario los vea como tarjetas con foto. Si solo vas a dar precios de referencia o valorar un precio, no hace falta._";
 
 /** Línea para el agente: cuántas fichas puede abrir en vivo antes de elegir finalistas. */
 function textoPresupuesto(): string {
@@ -387,6 +408,109 @@ const EstadoFuentesInputSchema = z.object({
     .describe("Comprueba en vivo Milanuncios y Cash Converters (tarda ~1 s)"),
 });
 
+const MostrarAnunciosInputSchema = z.object({
+  titulo: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe(
+      "Título breve para el usuario en la cabecera de las tarjetas (ej. 'Kindle Paperwhite 11gen · Finalistas'), sin referencias internas como «lote b4» o «b4.2». Si se omite, usa el nombre del producto del lote.",
+    ),
+  refs: z
+    .array(z.string().trim().min(1).max(2048))
+    .min(1)
+    .max(40)
+    .optional()
+    .describe(
+      "Referencias cortas del índice ('b1.4', 'b1.12'), claves 'mercado:id' o URLs de anuncios presentes en la sesión. Se respeta exactamente el orden indicado.",
+    ),
+  busqueda_ids: z
+    .array(z.string().trim().min(1).max(40))
+    .min(1)
+    .max(20)
+    .optional()
+    .describe(
+      "Opcional: IDs de lotes de sesión si el usuario pide ojear el lote entero (en lugar de finalistas concretos).",
+    ),
+  anuncios: z
+    .array(AnuncioRegistroItemSchema)
+    .min(1)
+    .max(40)
+    .optional()
+    .describe(
+      "Opcional: anuncios directos si no estaban guardados en la sesión.",
+    ),
+  max_resultados: z
+    .int()
+    .min(1)
+    .max(40)
+    .optional()
+    .default(18)
+    .describe("Máximo de tarjetas cuando se muestran lotes por busqueda_ids"),
+});
+
+function resolverClaveMostrar(claveRaw: string): Listing | null {
+  const clave = claveRaw.trim();
+  if (!clave) return null;
+
+  // 1. Referencia corta de índice (b1.17)
+  const porRef = resolverReferencia(clave);
+  if (porRef) return porRef;
+
+  // 2. Clave mercado:id
+  const sep = clave.indexOf(":");
+  if (sep > 0 && !clave.startsWith("http://") && !clave.startsWith("https://")) {
+    const mercado = clave.slice(0, sep) as Mercado;
+    const id = clave.slice(sep + 1);
+    if ((MERCADOS as readonly string[]).includes(mercado) && id) {
+      const encontrado = buscarAnuncioEnSesion(mercado, id);
+      if (encontrado) return encontrado;
+    }
+  }
+
+  // 3. URL directa de anuncio guardado en sesión
+  const iden = identificarAnuncio(clave);
+  if (iden) {
+    const encontrado = buscarAnuncioEnSesion(iden.mercado, iden.id);
+    if (encontrado) return encontrado;
+  }
+
+  return null;
+}
+
+function enriquecerTarjetaDesdeCache(anuncio: Listing): Record<string, unknown> {
+  const cacheada = leerCacheInspeccion(anuncio.url)?.anuncio ?? null;
+  const combinado: Listing = cacheada
+    ? {
+        ...anuncio,
+        titulo: cacheada.titulo || anuncio.titulo,
+        precio_eur: cacheada.precio_eur ?? anuncio.precio_eur,
+        envio_eur: cacheada.envio_eur ?? anuncio.envio_eur,
+        ubicacion: cacheada.ubicacion ?? anuncio.ubicacion,
+        estado: cacheada.estado ?? anuncio.estado,
+        reservado: cacheada.reservado ?? anuncio.reservado,
+        imagen_url: anuncio.imagen_url ?? cacheada.imagen_url,
+        imagenes:
+          anuncio.imagenes.length > 0 ? anuncio.imagenes : cacheada.imagenes,
+      }
+    : anuncio;
+
+  const envioConfirmado =
+    combinado.envio_eur ??
+    (combinado.mercado === "cashconverters" &&
+    combinado.precio_eur !== null &&
+    combinado.precio_eur >= 50
+      ? 0
+      : null);
+
+  return {
+    ...combinado,
+    envio_confirmado_eur: envioConfirmado,
+  };
+}
+
 function normalizarItemRegistro(
   item: z.infer<typeof AnuncioRegistroItemSchema>,
   indice: number,
@@ -578,7 +702,11 @@ export function registrarHerramientas(server: McpServer): void {
         "markdown",
       );
 
-      return responder(md + textoPresupuesto(), payload, todosError);
+      return responder(
+        md + textoPresupuesto() + PISTA_MOSTRAR_ANUNCIOS,
+        payload,
+        todosError,
+      );
     },
   );
 
@@ -596,11 +724,19 @@ export function registrarHerramientas(server: McpServer): void {
       const resultado = await inspeccionarAnuncio(entrada);
       const md = formatearInspeccion(resultado, "markdown");
       const structured = resumirInspeccionSinBase64(resultado);
+      const esError =
+        !resultado.ok &&
+        (resultado.estado === "url_no_soportada" || resultado.estado === "error");
 
       const content: Array<
         | { type: "text"; text: string }
         | { type: "image"; data: string; mimeType: string }
-      > = [{ type: "text", text: md }];
+      > = [
+        {
+          type: "text",
+          text: esError ? md : md + PISTA_MOSTRAR_ANUNCIOS,
+        },
+      ];
 
       if (entrada.incluir_imagenes && resultado.imagenes_adjuntas.length > 0) {
         for (const img of resultado.imagenes_adjuntas) {
@@ -611,10 +747,6 @@ export function registrarHerramientas(server: McpServer): void {
           });
         }
       }
-
-      const esError =
-        !resultado.ok &&
-        (resultado.estado === "url_no_soportada" || resultado.estado === "error");
 
       return {
         content,
@@ -772,7 +904,8 @@ export function registrarHerramientas(server: McpServer): void {
       };
 
       return responder(
-        formatearFiltrado(resultado, analisis, "markdown", revision),
+        formatearFiltrado(resultado, analisis, "markdown", revision) +
+          PISTA_MOSTRAR_ANUNCIOS,
         payload,
       );
     },
@@ -943,7 +1076,7 @@ export function registrarHerramientas(server: McpServer): void {
       });
 
       return responder(
-        formatearComparacion(resultado, "markdown"),
+        formatearComparacion(resultado, "markdown") + PISTA_MOSTRAR_ANUNCIOS,
         resultado as unknown as Record<string, unknown>,
       );
     },
@@ -1008,6 +1141,111 @@ export function registrarHerramientas(server: McpServer): void {
       return responder(formatearSalud(salud, sesion, "markdown"), {
         salud,
         sesion,
+      });
+    },
+  );
+
+  // 9. mostrar_anuncios (única herramienta con UI MCP Apps)
+  server.registerTool(
+    "mostrar_anuncios",
+    {
+      title: "Mostrar tarjetas visuales de anuncios al usuario",
+      description:
+        "Enseña al usuario los anuncios que le recomiendas como tarjetas visuales (foto, mercado, precio, ubicación, estado y enlace directo). Úsala como último paso siempre que tu respuesta vaya a proponer anuncios concretos para comprar (finalistas, mejores opciones, ranking o lo que hay dentro de su presupuesto): llámala UNA vez, justo antes de escribir tu respuesta, con las `refs` (b1.4…) en el orden de tu recomendación; incluye solo los que recomiendas, no los que desaconsejas o ves dudosos. Si el cliente no muestra tarjetas, devuelve igualmente la lista con enlaces. No la uses en pasos intermedios ni cuando tu respuesta no proponga anuncios para comprar: precio medio o cuánto pedir por algo, valorar un precio que le ofrecen, estado de los mercados.",
+      inputSchema: MostrarAnunciosInputSchema,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      _meta: TARJETAS_TOOL_META,
+    },
+    (entrada) => {
+      const seleccionados: Listing[] = [];
+      const vistos = new Set<string>();
+      const noEncontrados: string[] = [];
+      let productoInferido: string | null = null;
+
+      const agregar = (a: Listing) => {
+        const clave = `${a.mercado}:${a.id}`;
+        if (vistos.has(clave)) return;
+        vistos.add(clave);
+        seleccionados.push(a);
+      };
+
+      if (entrada.refs?.length) {
+        const lotesActivos = listarLotes().lotes;
+        for (const ref of entrada.refs) {
+          const encontrado = resolverClaveMostrar(ref);
+          if (encontrado) {
+            agregar(encontrado);
+            if (!productoInferido) {
+              const m = ref.trim().match(/^(b\d+)\.\d+$/);
+              if (m) {
+                productoInferido =
+                  lotesActivos.find((l) => l.id === m[1])?.producto ?? null;
+              }
+            }
+          } else {
+            noEncontrados.push(ref);
+          }
+        }
+      }
+
+      if (entrada.anuncios?.length) {
+        entrada.anuncios.forEach((item, idx) => {
+          const res = normalizarItemRegistro(item, idx);
+          if ("listing" in res) agregar(res.listing);
+          else noEncontrados.push(res.error);
+        });
+      }
+
+      if (entrada.busqueda_ids?.length) {
+        const resLotes = obtenerLotes(entrada.busqueda_ids);
+        if (!productoInferido && resLotes.lotes.length > 0) {
+          productoInferido = resLotes.lotes[0]?.producto ?? null;
+        }
+        for (const noId of resLotes.no_encontrados) {
+          noEncontrados.push(noId);
+        }
+        for (const a of resLotes.anuncios) {
+          if (seleccionados.length >= entrada.max_resultados) break;
+          agregar(a);
+        }
+      }
+
+      if (seleccionados.length === 0) {
+        const msg =
+          noEncontrados.length > 0
+            ? `No se encontraron anuncios válidos para mostrar (${noEncontrados.join(", ")}).`
+            : "Indica `refs`, `busqueda_ids` o `anuncios` para mostrar las tarjetas.";
+        return responder(
+          msg,
+          { anuncios: [], total: 0, no_encontrados: noEncontrados },
+          true,
+        );
+      }
+
+      const tituloFinal =
+        limpiarTituloTarjetas(entrada.titulo) ||
+        productoInferido ||
+        "Anuncios seleccionados";
+      const tarjetas = seleccionados.map((a) => enriquecerTarjetaDesdeCache(a));
+
+      const lineas = [
+        `### ${tituloFinal} (${tarjetas.length} ${tarjetas.length === 1 ? "anuncio" : "anuncios"})`,
+        ...seleccionados.map((a) => {
+          const precio =
+            a.precio_eur !== null ? `${a.precio_eur} €` : "sin precio";
+          const nombreMercado = MERCADOS_REGISTRY[a.mercado].nombre;
+          return `- **${precio}** · ${nombreMercado} · [${a.titulo}](${a.url})`;
+        }),
+      ];
+      if (noEncontrados.length > 0) {
+        lineas.push("", `_No encontrados:_ ${noEncontrados.join(", ")}`);
+      }
+
+      return responder(lineas.join("\n"), {
+        producto: tituloFinal,
+        total: tarjetas.length,
+        anuncios: tarjetas,
+        ...(noEncontrados.length > 0 ? { no_encontrados: noEncontrados } : {}),
       });
     },
   );

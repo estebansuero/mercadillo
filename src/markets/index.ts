@@ -35,6 +35,7 @@ import {
   CACHE_BUSQUEDA_TTL_MS,
   guardarCacheBusqueda,
   leerCacheBusqueda,
+  leerCacheInspeccion,
   type EntradaCacheBusqueda,
   type ResultadoCacheBusqueda,
 } from "./ritmo.js";
@@ -101,6 +102,7 @@ export {
   UMBRAL_ESCASEZ,
   CACHE_BUSQUEDA_TTL_MS,
   leerCacheBusqueda,
+  leerCacheInspeccion,
   guardarCacheBusqueda,
   buscarAnuncioEnCacheBusqueda,
   type EntradaCacheBusqueda,

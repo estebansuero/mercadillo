@@ -1,0 +1,940 @@
+/* ───────────────────────── Tokens (se adaptan al host MCP Apps) ───────────────────────── */
+:root {
+  color-scheme: light;
+  /* Fondo transparente y superficies translúcidas: el widget hereda el fondo
+     real del host (Claude, Claude Code, otros clientes) en vez de pintar
+     un gris propio que nunca coincide del todo. */
+  --mc-bg: transparent;
+  --mc-surface: rgba(255, 255, 255, 0.72);
+  --mc-surface-hover: rgba(255, 255, 255, 0.92);
+  --mc-surface-subtle: rgba(25, 25, 24, 0.045);
+  --mc-text: var(--color-text-primary, #191918);
+  --mc-text-muted: var(--color-text-secondary, #5c5b57);
+  --mc-text-subtle: var(--color-text-tertiary, #86847d);
+  --mc-border: rgba(25, 25, 24, 0.09);
+  --mc-border-hover: rgba(25, 25, 24, 0.2);
+  --mc-font: var(
+    --font-sans,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif
+  );
+  --mc-radius-card: var(--border-radius-lg, 14px);
+  --mc-radius-pill: 999px;
+  --mc-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --mc-ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --mc-shadow-card: 0 1px 2px rgba(20, 20, 18, 0.04), 0 1px 1px rgba(20, 20, 18, 0.02);
+  --mc-shadow-hover: 0 14px 32px -12px rgba(20, 20, 18, 0.22), 0 4px 10px -4px rgba(20, 20, 18, 0.08);
+  --mc-deal-bg: rgba(16, 128, 72, 0.1);
+  --mc-deal-text: #0f7a43;
+  --mc-chip-bg: rgba(25, 25, 24, 0.055);
+  --mc-pill-glass: rgba(255, 255, 255, 0.82);
+  --mc-pill-glass-text: #181817;
+  --mc-track: rgba(25, 25, 24, 0.05);
+  --mc-thumb: #ffffff;
+  --mc-thumb-shadow: 0 1px 2px rgba(20, 20, 18, 0.1), 0 2px 8px -2px rgba(20, 20, 18, 0.12);
+  --mc-menu-bg: var(--color-background-secondary, #ffffff);
+  --mc-menu-hover: rgba(25, 25, 24, 0.055);
+  --mc-menu-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.22), 0 4px 12px -4px rgba(0, 0, 0, 0.08);
+  --mc-scroll-thumb: rgba(25, 25, 24, 0.16);
+  --mc-scroll-thumb-hover: rgba(25, 25, 24, 0.3);
+  --mc-skeleton-a: rgba(128, 128, 128, 0.08);
+  --mc-skeleton-b: rgba(128, 128, 128, 0.16);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --mc-surface: rgba(255, 255, 255, 0.035);
+  --mc-surface-hover: rgba(255, 255, 255, 0.055);
+  --mc-surface-subtle: rgba(255, 255, 255, 0.04);
+  --mc-text: var(--color-text-primary, #f1f2f4);
+  --mc-text-muted: var(--color-text-secondary, #a8adb8);
+  --mc-text-subtle: var(--color-text-tertiary, #7a808d);
+  --mc-border: rgba(255, 255, 255, 0.075);
+  --mc-border-hover: rgba(255, 255, 255, 0.16);
+  --mc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --mc-shadow-hover: 0 16px 36px -14px rgba(0, 0, 0, 0.7), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+  --mc-deal-bg: rgba(52, 211, 153, 0.14);
+  --mc-deal-text: #6ee7b7;
+  --mc-chip-bg: rgba(255, 255, 255, 0.07);
+  --mc-pill-glass: rgba(18, 19, 22, 0.72);
+  --mc-pill-glass-text: #f3f4f6;
+  --mc-track: rgba(255, 255, 255, 0.055);
+  --mc-thumb: rgba(255, 255, 255, 0.13);
+  --mc-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --mc-menu-bg: var(--color-background-secondary, #1f2127);
+  --mc-menu-hover: rgba(255, 255, 255, 0.07);
+  --mc-menu-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.7), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+  --mc-scroll-thumb: rgba(255, 255, 255, 0.15);
+  --mc-scroll-thumb-hover: rgba(255, 255, 255, 0.3);
+  --mc-skeleton-a: rgba(255, 255, 255, 0.04);
+  --mc-skeleton-b: rgba(255, 255, 255, 0.09);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --mc-surface: rgba(255, 255, 255, 0.035);
+    --mc-surface-hover: rgba(255, 255, 255, 0.055);
+    --mc-surface-subtle: rgba(255, 255, 255, 0.04);
+    --mc-text: var(--color-text-primary, #f1f2f4);
+    --mc-text-muted: var(--color-text-secondary, #a8adb8);
+    --mc-text-subtle: var(--color-text-tertiary, #7a808d);
+    --mc-border: rgba(255, 255, 255, 0.075);
+    --mc-border-hover: rgba(255, 255, 255, 0.16);
+    --mc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --mc-shadow-hover: 0 16px 36px -14px rgba(0, 0, 0, 0.7), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+    --mc-deal-bg: rgba(52, 211, 153, 0.14);
+    --mc-deal-text: #6ee7b7;
+    --mc-chip-bg: rgba(255, 255, 255, 0.07);
+    --mc-pill-glass: rgba(18, 19, 22, 0.72);
+    --mc-pill-glass-text: #f3f4f6;
+    --mc-track: rgba(255, 255, 255, 0.055);
+    --mc-thumb: rgba(255, 255, 255, 0.13);
+    --mc-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+    --mc-menu-bg: var(--color-background-secondary, #1f2127);
+    --mc-menu-hover: rgba(255, 255, 255, 0.07);
+    --mc-menu-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.7), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+    --mc-scroll-thumb: rgba(255, 255, 255, 0.15);
+    --mc-scroll-thumb-hover: rgba(255, 255, 255, 0.3);
+    --mc-skeleton-a: rgba(255, 255, 255, 0.04);
+    --mc-skeleton-b: rgba(255, 255, 255, 0.09);
+  }
+}
+
+/* ───────────────────────── Base ───────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--mc-scroll-thumb) transparent;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--mc-scroll-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--mc-scroll-thumb-hover);
+}
+
+::-webkit-scrollbar-button,
+::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--mc-bg);
+  color: var(--mc-text);
+  font-family: var(--mc-font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mc-root {
+  padding: 18px 20px 20px;
+}
+
+/* ───────────────────────── Cabecera ───────────────────────── */
+.mc-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+  /* Las tarjetas crean contextos de apilamiento (transform al pasar el ratón
+     y al animar): la cabecera va por encima para que el menú de orden no se
+     esconda detrás de ellas. */
+  position: relative;
+  z-index: 10;
+}
+
+.mc-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.mc-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-top: 2px;
+}
+
+.mc-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+  color: var(--mc-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mc-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--mc-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fila de mercados bajo el título (solo si hay más de uno) */
+.mc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+/* ───────────────────────── Control segmentado de mercados ───────────────────────── */
+.mc-seg {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-track);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  isolation: isolate;
+}
+
+.mc-seg::-webkit-scrollbar {
+  display: none;
+}
+
+.mc-seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 0;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-thumb);
+  box-shadow: var(--mc-thumb-shadow);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.mc-seg-thumb.is-ready {
+  transition:
+    transform 340ms var(--mc-ease-out),
+    width 340ms var(--mc-ease-out);
+}
+
+.mc-seg-btn {
+  appearance: none;
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--mc-text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--mc-radius-pill);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 200ms ease;
+}
+
+.mc-seg-btn:hover {
+  color: var(--mc-text);
+}
+
+.mc-seg-btn[aria-pressed="true"] {
+  color: var(--mc-text);
+}
+
+.mc-seg-btn:active {
+  transform: scale(0.97);
+}
+
+.mc-seg-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--mc-text-subtle);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-chip-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 200ms ease, background-color 200ms ease;
+}
+
+.mc-seg-btn[aria-pressed="true"] .mc-seg-count {
+  color: var(--mc-text-muted);
+}
+
+/* ───────────────────────── Iconos de mercado ───────────────────────── */
+.mc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.mc-icon svg {
+  display: block;
+  height: 13px;
+  width: auto;
+}
+
+.mc-icon--ebay svg {
+  height: 11px;
+}
+
+.mc-seg-btn .mc-icon svg {
+  height: 13px;
+}
+
+.mc-seg-btn .mc-icon--ebay svg {
+  height: 11.5px;
+}
+
+/* ───────────────────────── Desplegable de orden ───────────────────────── */
+.mc-dropdown {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.mc-dropdown-btn {
+  appearance: none;
+  border: 1px solid var(--mc-border);
+  background: transparent;
+  color: var(--mc-text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  height: 34px;
+  padding: 0 11px 0 10px;
+  border-radius: var(--mc-radius-pill);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
+}
+
+.mc-dropdown-btn:hover,
+.mc-dropdown-btn[aria-expanded="true"] {
+  border-color: var(--mc-border-hover);
+  color: var(--mc-text);
+  background: var(--mc-menu-hover);
+}
+
+.mc-dropdown-btn[data-activo="true"] {
+  color: var(--mc-text);
+}
+
+.mc-dropdown-btn:active {
+  transform: scale(0.98);
+}
+
+.mc-dropdown-icon {
+  width: 14px;
+  height: 14px;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.mc-dropdown-chevron {
+  width: 11px;
+  height: 11px;
+  opacity: 0.6;
+  flex-shrink: 0;
+  transition: transform 220ms var(--mc-ease-out);
+}
+
+.mc-dropdown-btn[aria-expanded="true"] .mc-dropdown-chevron {
+  transform: rotate(180deg);
+}
+
+.mc-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--mc-menu-bg);
+  border: 1px solid var(--mc-border);
+  box-shadow: var(--mc-menu-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  transform-origin: top right;
+  animation: mc-menu-in 180ms var(--mc-ease-out) both;
+}
+
+.mc-dropdown-menu[hidden] {
+  display: none;
+}
+
+.mc-dropdown-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--mc-text-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mc-dropdown-item:hover,
+.mc-dropdown-item:focus-visible {
+  background: var(--mc-menu-hover);
+  color: var(--mc-text);
+  outline: none;
+}
+
+.mc-dropdown-item[aria-selected="true"] {
+  color: var(--mc-text);
+  font-weight: 600;
+}
+
+.mc-dropdown-check {
+  width: 13px;
+  height: 13px;
+  opacity: 0;
+  flex-shrink: 0;
+  transform: scale(0.6);
+  transition: opacity 160ms ease, transform 220ms var(--mc-ease-spring);
+}
+
+.mc-dropdown-item[aria-selected="true"] .mc-dropdown-check {
+  opacity: 0.9;
+  transform: scale(1);
+}
+
+@keyframes mc-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Foco visible coherente */
+.mc-seg-btn:focus-visible,
+.mc-dropdown-btn:focus-visible,
+.mc-card:focus-visible,
+.mc-more:focus-visible {
+  outline: 2px solid var(--mc-border-hover);
+  outline-offset: 2px;
+}
+
+/* ───────────────────────── Rejilla y tarjetas ───────────────────────── */
+.mc-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+}
+
+.mc-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+  border-radius: var(--mc-radius-card);
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+  box-shadow: var(--mc-shadow-card);
+  cursor: pointer;
+  transition:
+    transform 280ms var(--mc-ease-out),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 280ms var(--mc-ease-out);
+}
+
+.mc-card--entra {
+  animation: mc-card-in 460ms var(--mc-ease-out) both;
+}
+
+.mc-card:hover {
+  transform: translateY(-3px);
+  background: var(--mc-surface-hover);
+  border-color: var(--mc-border-hover);
+  box-shadow: var(--mc-shadow-hover);
+}
+
+.mc-card:active {
+  transform: translateY(-1px) scale(0.995);
+  transition-duration: 120ms;
+}
+
+.mc-card--reserved {
+  opacity: 0.72;
+}
+
+.mc-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  background: var(--mc-surface-subtle);
+  overflow: hidden;
+}
+
+/* Mientras la foto llega: brillo suave; al cargar, fundido */
+.mc-media:not(.is-loaded)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    var(--mc-skeleton-a) 30%,
+    var(--mc-skeleton-b) 50%,
+    var(--mc-skeleton-a) 70%
+  );
+  background-size: 200% 100%;
+  animation: mc-shimmer 1.4s ease-in-out infinite;
+}
+
+.mc-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transform: scale(1.015);
+  transition:
+    opacity 420ms ease,
+    transform 700ms var(--mc-ease-out);
+}
+
+.mc-media.is-loaded .mc-img {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.mc-card:hover .mc-media.is-loaded .mc-img {
+  transform: scale(1.045);
+}
+
+/* Degradado sutil para que la etiqueta del mercado se lea sobre cualquier foto */
+.mc-media::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 44px;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.16), transparent);
+  pointer-events: none;
+}
+
+.mc-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--mc-text-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.mc-placeholder svg {
+  width: 24px;
+  height: 24px;
+  opacity: 0.5;
+}
+
+.mc-badge-market {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 7px;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-pill-glass);
+  color: var(--mc-pill-glass-text);
+  backdrop-filter: blur(10px) saturate(1.4);
+  -webkit-backdrop-filter: blur(10px) saturate(1.4);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+}
+
+.mc-badge-right {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  right: 8px;
+  padding: 4px 8px;
+  border-radius: var(--mc-radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  backdrop-filter: blur(10px) saturate(1.4);
+  -webkit-backdrop-filter: blur(10px) saturate(1.4);
+}
+
+.mc-badge-deal {
+  background: var(--mc-pill-glass);
+  color: var(--mc-deal-text);
+}
+
+.mc-badge-reserved {
+  background: var(--mc-pill-glass);
+  color: var(--mc-text-muted);
+}
+
+.mc-body {
+  padding: 12px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.mc-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.mc-price {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--mc-text);
+}
+
+.mc-price--empty {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mc-text-subtle);
+}
+
+.mc-shipping {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--mc-deal-text);
+  background: var(--mc-deal-bg);
+  padding: 3px 8px;
+  border-radius: var(--mc-radius-pill);
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.mc-shipping--muted {
+  color: var(--mc-text-muted);
+  background: var(--mc-chip-bg);
+}
+
+.mc-card-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.42;
+  color: var(--mc-text);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.84em;
+}
+
+.mc-meta {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--mc-text-subtle);
+  white-space: nowrap;
+}
+
+.mc-meta-pin {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.mc-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mc-meta-estado {
+  flex-shrink: 0;
+  max-width: 55%;
+}
+
+.mc-meta-estado::before {
+  content: "·";
+  margin: 0 5px 0 1px;
+  opacity: 0.7;
+}
+
+/* ───────────────────────── Pie «mostrar más» ───────────────────────── */
+.mc-footer {
+  display: flex;
+  justify-content: center;
+}
+
+.mc-footer:not(:empty) {
+  margin-top: 14px;
+}
+
+.mc-more {
+  appearance: none;
+  border: 1px solid var(--mc-border);
+  background: var(--mc-surface);
+  color: var(--mc-text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: var(--mc-radius-pill);
+  cursor: pointer;
+  transition: border-color 180ms ease, color 180ms ease, transform 180ms var(--mc-ease-out);
+}
+
+.mc-more:hover {
+  border-color: var(--mc-border-hover);
+  color: var(--mc-text);
+  transform: translateY(-1px);
+}
+
+/* ───────────────────────── Estados vacíos y carga ───────────────────────── */
+.mc-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--mc-text-muted);
+  font-size: 13px;
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+  border-radius: var(--mc-radius-card);
+}
+
+.mc-skeleton {
+  background: linear-gradient(
+    100deg,
+    var(--mc-skeleton-a) 30%,
+    var(--mc-skeleton-b) 50%,
+    var(--mc-skeleton-a) 70%
+  );
+  background-size: 200% 100%;
+  animation: mc-shimmer 1.4s ease-in-out infinite;
+  border-radius: 6px;
+}
+
+.mc-skeleton-media {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  border-radius: 0;
+}
+
+.mc-skeleton-price {
+  height: 18px;
+  width: 44%;
+}
+
+.mc-skeleton-line {
+  height: 12px;
+  width: 92%;
+}
+
+.mc-skeleton-line--short {
+  width: 62%;
+}
+
+@keyframes mc-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* Solo escala desde arriba: nunca sobresale del documento (sin barra de scroll fugaz) */
+@keyframes mc-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+    transform-origin: 50% 0;
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ───────────────────────── Transiciones al filtrar/ordenar ───────────────────────── */
+/* Se animan con FLIP (Web Animations API) desde tarjetas.ts. No se usa la View
+   Transitions API: en iframes sandbox sin allow-same-origin (como los de los
+   hosts MCP Apps) Chromium deja la vista en gris al iniciar la transición. */
+.mc-card--sale {
+  position: absolute;
+  margin: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ───────────────────────── Contenedores estrechos (móvil, paneles) ───────────────────────── */
+@media (max-width: 480px) {
+  .mc-root {
+    padding: 14px 12px 16px;
+  }
+
+  .mc-header {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .mc-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
+    gap: 10px;
+  }
+
+  .mc-body {
+    padding: 10px 11px 11px;
+    gap: 5px;
+  }
+
+  .mc-price {
+    font-size: 16px;
+  }
+
+  .mc-card-title {
+    font-size: 12.5px;
+  }
+
+  .mc-badge-market {
+    top: 6px;
+    left: 6px;
+  }
+
+  /* El orden se queda como botón de icono para dejar sitio a los mercados */
+  .mc-dropdown-label,
+  .mc-dropdown-chevron {
+    display: none;
+  }
+
+  .mc-dropdown-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .mc-seg-btn {
+    padding: 0 9px;
+  }
+
+  .mc-seg-count {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-card,
+  .mc-card--entra,
+  .mc-img,
+  .mc-skeleton,
+  .mc-media::before,
+  .mc-seg-thumb.is-ready,
+  .mc-dropdown-menu {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .mc-card:hover {
+    transform: none;
+  }
+}
