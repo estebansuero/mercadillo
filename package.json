@@ -1,7 +1,7 @@
 {
   "name": "mercadillo",
   "mcpName": "io.github.estebansuero/mercadillo",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Busca y compara artículos de segunda mano en España desde un agente de IA o la terminal.",
   "author": {
     "name": "estebansuero",
@@ -46,10 +46,11 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && npm run build:ui",
+    "build:ui": "node scripts/build-ui.mjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p src/ui/tsconfig.json --noEmit",
     "test": "npm run build && node --test \"tests/*.test.mjs\""
   },
   "dependencies": {
@@ -58,7 +59,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   }
 }

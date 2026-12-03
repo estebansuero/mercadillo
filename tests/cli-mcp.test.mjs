@@ -241,7 +241,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       assert.equal(init.result.serverInfo.name, "mercadillo");
       notify("notifications/initialized", {});
 
-      // 2. tools/list -> 8 tools (verifica param modo_navegador en buscar_anuncios e inspeccionar_anuncio)
+      // 2. tools/list -> 9 tools (verifica param modo_navegador y UI exclusiva en mostrar_anuncios)
       const toolsList = await rpc("tools/list", {});
       assert.equal(toolsList.error, undefined);
       const toolNames = toolsList.result.tools.map((t) => t.name).sort();
@@ -252,6 +252,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
         "estado_fuentes",
         "filtrar_resultados",
         "inspeccionar_anuncio",
+        "mostrar_anuncios",
         "preparar_busqueda",
         "registrar_anuncios",
       ]);
@@ -263,6 +264,49 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
         "el agente debe pensar qué es el producto antes de buscar",
       );
       assert.ok(inspTool.inputSchema.properties.modo_navegador);
+
+      // 2b. MCP Apps UI: SOLO mostrar_anuncios expone la UI (tools internas sin _meta.ui)
+      const mostrarTool = toolsList.result.tools.find((t) => t.name === "mostrar_anuncios");
+      assert.equal(mostrarTool._meta?.ui?.resourceUri, "ui://mercadillo/tarjetas.html");
+      assert.equal(mostrarTool._meta?.["ui/resourceUri"], "ui://mercadillo/tarjetas.html");
+      for (const nombreInterno of [
+        "buscar_anuncios",
+        "filtrar_resultados",
+        "analizar_mercado",
+        "comparar_anuncios",
+        "inspeccionar_anuncio",
+        "preparar_busqueda",
+        "registrar_anuncios",
+        "estado_fuentes",
+      ]) {
+        const tool = toolsList.result.tools.find((t) => t.name === nombreInterno);
+        assert.equal(
+          tool._meta?.ui,
+          undefined,
+          `${nombreInterno} no debe disparar la UI automáticamente`,
+        );
+      }
+
+      const resourcesList = await rpc("resources/list", {});
+      assert.equal(resourcesList.error, undefined);
+      const tarjetasRes = resourcesList.result.resources.find(
+        (r) => r.uri === "ui://mercadillo/tarjetas.html",
+      );
+      assert.ok(tarjetasRes, "debe registrar el recurso ui://mercadillo/tarjetas.html");
+      assert.equal(tarjetasRes.mimeType, "text/html;profile=mcp-app");
+
+      const tarjetasRead = await rpc("resources/read", {
+        uri: "ui://mercadillo/tarjetas.html",
+      });
+      assert.equal(tarjetasRead.error, undefined);
+      const htmlContent = tarjetasRead.result.contents[0];
+      assert.equal(htmlContent.mimeType, "text/html;profile=mcp-app");
+      assert.match(htmlContent.text, /<!doctype html>/i);
+      assert.ok(htmlContent.text.length < 1_000_000);
+      assert.ok(
+        Array.isArray(htmlContent._meta?.ui?.csp?.resourceDomains) &&
+          htmlContent._meta.ui.csp.resourceDomains.includes("https://*.wallapop.com"),
+      );
 
       // 3. prompts/list -> 3 prompts + prompts/get for buscar_por_imagen
       const promptsList = await rpc("prompts/list", {});
@@ -363,6 +407,38 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       });
       assert.equal(comp.error, undefined);
       assert.equal(comp.result.structuredContent.anuncios.length, 3);
+
+      // 8b. mostrar_anuncios: resuelve refs en orden exacto, dedup y maneja refs inválidas
+      const mostrados = await rpc("tools/call", {
+        name: "mostrar_anuncios",
+        arguments: {
+          titulo: "Kindle Paperwhite · Finalistas",
+          refs: [
+            `${batchId}.1`,
+            `${batchId}.0`,
+            `${batchId}.0`,
+            "b99.999",
+          ],
+        },
+      });
+      assert.equal(mostrados.error, undefined);
+      assert.equal(mostrados.result.isError, undefined);
+      assert.equal(mostrados.result.structuredContent.producto, "Kindle Paperwhite · Finalistas");
+      assert.equal(mostrados.result.structuredContent.total, 2);
+      assert.equal(mostrados.result.structuredContent.anuncios[0].mercado, "vinted");
+      assert.equal(mostrados.result.structuredContent.anuncios[1].mercado, "wallapop");
+      assert.equal(
+        mostrados.result.structuredContent.anuncios[1].imagen_url,
+        "https://cdn.wallapop.com/images/test.jpg",
+      );
+      assert.deepEqual(mostrados.result.structuredContent.no_encontrados, ["b99.999"]);
+
+      const mostrarVacio = await rpc("tools/call", {
+        name: "mostrar_anuncios",
+        arguments: { refs: ["b99.999"] },
+      });
+      assert.equal(mostrarVacio.error, undefined);
+      assert.equal(mostrarVacio.result.isError, true);
 
       // 9. inspeccionar_anuncio (offline checks: usar_navegador=false -> requiere_navegador graceful; URL invalida -> isError)
       const inspOffline = await rpc("tools/call", {

@@ -141,9 +141,10 @@ Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo
 
 ## Herramientas y prompts MCP
 
-El servidor MCP expone **8 herramientas** y **3 prompts listos para usar**:
+El servidor MCP expone **9 herramientas** y **3 prompts listos para usar**:
 
-- **Herramientas:** `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`.
+- **Herramientas:** `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`, `mostrar_anuncios`.
+- **Tarjetas visuales (MCP Apps):** `mostrar_anuncios` enseña los anuncios recomendados como tarjetas con foto, precio, mercado y enlace, con filtro por mercado y orden por precio, en los clientes compatibles con MCP Apps (Claude, Claude Code…). En el resto devuelve la misma lista en texto con enlaces.
 - **Prompts nativos:**
   - `buscar_y_comparar`: búsqueda completa, limpieza, comparativa de alternativas e inspección de finalistas.
   - `evaluar_anuncio`: inspecciona una URL concreta (con fotos) y la compara frente al precio real de mercado.

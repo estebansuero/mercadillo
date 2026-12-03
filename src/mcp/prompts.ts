@@ -102,7 +102,7 @@ export function registrarPrompts(server: McpServer): void {
         "6. Ten en cuenta el **origen**: `fuera_ue` suma IVA de importación del 21 % + gestión aduanera; `es_canarias` puede requerir DUA; `ue` (p. ej. Vinted con título en francés) no paga aduana pero el envío internacional suele costar bastante más. Usa `excluir_fuera_ue: true` si el usuario no quiere importar. Con `recogida`, prioriza la cercanía (solo Milanuncios filtra por localidad).",
         "7. Pasa las alternativas verificadas a `comparar_anuncios` (envío `null` si sigue sin confirmar; nunca inventes medias de envío).",
         "7b. Recogida (opcional, no es un criterio): recomienda como siempre y, solo si sabes dónde vive el usuario y algún finalista está claramente cerca, añade una línea breve con los dos precios (con envío y en persona/tienda). No reordenes por cercanía ni lo repitas en cada anuncio.",
-        "8. Presenta una **comparativa**: 3-5 opciones con sus diferencias (coste total, estado, garantía, vendedor, origen, plazo) y para qué perfil conviene cada una; el veredicto de precio (chollo, precio normal, caro, sospechoso) es tuyo: razónalo con la desviación y el percentil del anuncio y con lo que viste en la ficha y las fotos, no solo con el precio. Di cuántos anuncios se revisaron y qué mercados no respondieron. Nunca afirmes disponibilidad sin comprobar la ficha.",
+        "8. Llama una sola vez a `mostrar_anuncios` con las `refs` de los finalistas verificados (en el orden de tu recomendación) para que el usuario vea las tarjetas visuales con foto, y acompáñalo con tu **comparativa**: 3-5 opciones con sus diferencias (coste total, estado, garantía, vendedor, origen, plazo) y para qué perfil conviene cada una; el veredicto de precio (chollo, precio normal, caro, sospechoso) es tuyo: razónalo con la desviación y el percentil del anuncio y con lo que viste en la ficha y las fotos, no solo con el precio. Di cuántos anuncios se revisaron y qué mercados no respondieron. Nunca afirmes disponibilidad sin comprobar la ficha.",
       ].join("\n");
 
       return {
@@ -197,7 +197,7 @@ export function registrarPrompts(server: McpServer): void {
         "   - Comparar visualmente las fotos del anuncio con la imagen del usuario (confirmar modelo exacto, versión, color y acabados).",
         "   - Detectar defectos, desgaste, piezas faltantes o si está `reservado`.",
         "   - Confirmar el coste real de envío.",
-        "5. **Comparación y entrega**: ejecuta `comparar_anuncios` con los candidatos visualmente confirmados (sin inventar envíos) y presenta el ranking final indicando nivel de coincidencia visual, estado detectado en las fotos, precio total y enlaces directos.",
+        "5. **Comparación y entrega**: ejecuta `comparar_anuncios` con los candidatos visualmente confirmados (sin inventar envíos), llama una sola vez a `mostrar_anuncios` con sus `refs` para enseñar las tarjetas visuales y presenta el ranking final indicando nivel de coincidencia visual, estado detectado en las fotos, precio total y enlaces directos.",
       ].join("\n");
 
       return {

@@ -32,7 +32,7 @@ Ayuda a encontrar productos de segunda mano en España y a **comparar las altern
 
 ## Modo 1: Con servidor MCP o CLI de Mercadillo (recomendado)
 
-Si tienes las **8 herramientas MCP** de Mercadillo (o la CLI `mercadillo` / `node dist/cli/index.js`, que devuelve **JSON por defecto**):
+Si tienes las **9 herramientas MCP** de Mercadillo (o la CLI `mercadillo` / `node dist/cli/index.js`, que devuelve **JSON por defecto**):
 
 1. **Diagnóstico opcional**: `estado_fuentes` (`comprobar_vivo: false` para respuesta instantánea; CLI: `mercadillo doctor`).
    - **5 de 5 mercados funcionan en vivo sin API keys** en escritorio con Chrome/Edge instalado (`modo_navegador: "auto"`): **Cash Converters** y **Milanuncios** por HTTP directo, **Vinted** en `headless` silencioso (o compartido), y **Wallapop** + **eBay España** en Chrome/Edge auto-minimizado vía CDP (en servidores sin GUI degrada a `headless`).
@@ -48,7 +48,8 @@ Si tienes las **8 herramientas MCP** de Mercadillo (o la CLI `mercadillo` / `nod
    - Usa `incluir_imagenes: true` (`max_imagenes: 1..4`) cuando necesites comprobar visualmente el estado real o confirmar coincidencia con una foto del usuario (MCP adjunta bloques `ImageContent` reales en **Wallapop**, **Vinted**, **Cash Converters** y **Milanuncios**).
    - En **eBay España**, una ficha fría `/itm/` puede mostrar una comprobación temporal (`estado: "bloqueado"`): conserva el `envio_eur` confirmado en la búsqueda y entrega el enlace directo. Evita ráfagas rápidas contra **Milanuncios**.
 7. **Comparación final (`comparar_anuncios`)**: pasa los finalistas verificados (usando `0` para envío/comisión gratis confirmado y `null` si sigue pendiente) y presenta el veredicto ordenado.
-8. **Prompts nativos MCP disponibles**: `buscar_y_comparar`, `evaluar_anuncio` y `buscar_por_imagen`.
+8. **Presentación visual (`mostrar_anuncios`, solo MCP)**: única herramienta que renderiza tarjetas visuales con fotos (MCP Apps). Llámala **una sola vez al final** con las `refs` de los finalistas verificados (o de los anuncios ya filtrados si el usuario pidió explorar opciones). **No la llames** en pasos intermedios ni cuando el usuario solo haga una consulta informativa o de orientación de precios sin querer ver anuncios.
+9. **Prompts nativos MCP disponibles**: `buscar_y_comparar`, `evaluar_anuncio` y `buscar_por_imagen`.
 
 ---
 
