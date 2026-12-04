@@ -12,6 +12,10 @@
   <a href="https://www.npmjs.com/package/mercadillo"><img src="https://img.shields.io/npm/v/mercadillo?style=flat&logo=npm&label=npm" alt="npm version" height="20"></a>&nbsp;<a href="https://github.com/estebansuero/mercadillo/stargazers"><img src="https://img.shields.io/github/stars/estebansuero/mercadillo?style=flat&logo=github&label=Estrellas" alt="GitHub stars" height="20"></a>&nbsp;<a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-blue.svg" alt="Licencia MIT" height="20"></a>&nbsp;<img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg" alt="Node.js 22+" height="20">
 </p>
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Demo de Mercadillo buscando y comparando artículos de segunda mano en España" width="760">
+</p>
+
 ---
 
 ## Uso / Usage
