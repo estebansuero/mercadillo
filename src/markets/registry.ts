@@ -253,8 +253,9 @@ export const MERCADOS_REGISTRY: Record<Mercado, DefinicionMercado> = {
       orden: true,
       localidad: false,
     },
-    // Sin paginación por URL (scroll con «Cargar más» tras el banner de cookies):
-    // la profundidad se consigue con varias pasadas (orden y franjas de precio).
+    // Sin paginación por URL: la pasada principal pulsa «Cargar más» y sigue el scroll
+    // infinito en la misma pestaña (tras rechazar el banner de cookies); las pasadas por
+    // orden y franjas de precio solo corren si la principal no basta.
     paginacionUrl: false,
     construirUrlBusqueda(query) {
       const ordenMap: Record<OrdenBusqueda, string> = {

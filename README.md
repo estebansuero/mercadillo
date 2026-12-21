@@ -145,9 +145,9 @@ Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo
 
 ## Herramientas y prompts MCP
 
-El servidor MCP expone **9 herramientas** y **3 prompts listos para usar**:
+El servidor MCP expone **10 herramientas** y **3 prompts listos para usar**:
 
-- **Herramientas:** `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`, `mostrar_anuncios`.
+- **Herramientas:** `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `inspeccionar_lote`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`, `mostrar_anuncios`.
 - **Tarjetas visuales (MCP Apps):** `mostrar_anuncios` enseña los anuncios recomendados como tarjetas con foto, precio, mercado y enlace, con filtro por mercado y orden por precio, en los clientes compatibles con MCP Apps (Claude, Claude Code…). En el resto devuelve la misma lista en texto con enlaces.
 - **Prompts nativos:**
   - `buscar_y_comparar`: búsqueda completa, limpieza, comparativa de alternativas e inspección de finalistas.
@@ -209,7 +209,7 @@ mercadillo sesion clear
 
 ## Documentación adicional
 
-- [**Guía para agentes de IA (`docs/AGENT_GUIDE.md`)**](docs/AGENT_GUIDE.md): flujo paso a paso y referencia detallada de las 8 herramientas MCP y equivalentes CLI.
+- [**Guía para agentes de IA (`docs/AGENT_GUIDE.md`)**](docs/AGENT_GUIDE.md): flujo paso a paso y referencia detallada de las 10 herramientas MCP y equivalentes CLI.
 - [**Plataformas y limitaciones reales (`docs/PLATFORMS.md`)**](docs/PLATFORMS.md): filtros URL, fórmulas de comisiones, modos de navegador y limitaciones observadas en vivo.
 - [**Informe anti-bloqueo (`docs/INFORME_ANTIBLOQUEO.md`)**](docs/INFORME_ANTIBLOQUEO.md): mediciones en vivo sobre ritmo, caché, paginación y relevancia.
 - [**Skill de Mercadillo (`skills/mercadillo/SKILL.md`)**](skills/mercadillo/SKILL.md): instrucciones portables para agentes con o sin MCP.

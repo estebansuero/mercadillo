@@ -17,6 +17,7 @@ import type {
   PlanBusqueda,
   ResultadoFuenteBusqueda,
   ResultadoInspeccionAnuncio,
+  ResultadoInspeccionLote,
 } from "../markets/index.js";
 
 export const FORMATOS_SALIDA = ["json", "markdown"] as const;
@@ -559,6 +560,68 @@ export function formatearInspeccion(
   }
 
   return lineas.join("\n");
+}
+
+/** Lote de inspecciones sin los datos base64 de las fotos (para JSON y `structuredContent`). */
+export function resumirInspeccionLoteSinBase64(
+  lote: ResultadoInspeccionLote,
+): Record<string, unknown> {
+  return {
+    ok: lote.ok,
+    total_objetivos: lote.total_objetivos,
+    inspeccionados_ok: lote.inspeccionados_ok,
+    duplicados_omitidos: lote.duplicados_omitidos,
+    grupos: lote.grupos,
+    modo_navegador_lote: lote.modo_navegador_lote,
+    imagenes: lote.imagenes,
+    navegador: lote.navegador,
+    presupuesto_inspeccion: lote.presupuesto_inspeccion,
+    tiempo_agotado: lote.tiempo_agotado,
+    latencia_ms: lote.latencia_ms,
+    resultados: lote.resultados.map((r) => ({
+      objetivo: r.objetivo,
+      ...resumirInspeccionSinBase64(r),
+    })),
+  };
+}
+
+export function formatearInspeccionLote(
+  lote: ResultadoInspeccionLote,
+  formato: FormatoSalida = "json",
+): string {
+  if (formato === "json") {
+    return JSON.stringify(resumirInspeccionLoteSinBase64(lote), null, 2);
+  }
+  const mercados = lote.grupos
+    .map((g) => `${g.mercado ?? "?"} ×${g.objetivos}`)
+    .join(" · ");
+  const cabecera: string[] = [
+    `## Inspección de ${lote.total_objetivos} finalistas (${lote.inspeccionados_ok} ok)`,
+    `- Mercados en paralelo (en serie dentro de cada uno): ${mercados}`,
+    `- Duración: ${lote.latencia_ms} ms${lote.modo_navegador_lote ? ` · Modo navegador: ${lote.modo_navegador_lote}` : ""} · Navegador compartido: ${lote.navegador.arranques} arranque(s), ${lote.navegador.reutilizaciones} reutilización(es)`,
+  ];
+  if (lote.duplicados_omitidos.length > 0) {
+    cabecera.push(`- Repetidos omitidos: ${lote.duplicados_omitidos.join(", ")}`);
+  }
+  if (lote.imagenes.solicitadas) {
+    cabecera.push(
+      `- Fotos: ${lote.imagenes.adjuntas} adjuntas (${Math.round(lote.imagenes.total_bytes_binarios / 1024)} KB de ${Math.round(lote.imagenes.tope_bytes_binarios / 1024)} KB del lote)${lote.imagenes.omitidas_por_cupo > 0 ? ` · ${lote.imagenes.omitidas_por_cupo} omitidas por el cupo` : ""}`,
+    );
+  }
+  if (lote.tiempo_agotado) {
+    cabecera.push("- Aviso: se agotó el tiempo del lote; alguna ficha no se abrió (ver abajo).");
+  }
+  const partes = Object.entries(lote.presupuesto_inspeccion).map(
+    ([m, e]) => `${m} ${e.restantes}/${e.limite}`,
+  );
+  cabecera.push(`- Presupuesto de inspecciones (fichas en vivo que quedan en esta hora): ${partes.join(" · ")}`);
+
+  const fichas = lote.resultados.map((r) => {
+    // El presupuesto ya va en la cabecera: no se repite en cada ficha.
+    const md = formatearInspeccion({ ...r, presupuesto_inspeccion: undefined }, "markdown");
+    return `#### ${r.objetivo}\n${md}`;
+  });
+  return [cabecera.join("\n"), ...fichas].join("\n\n");
 }
 
 export function formatearAnalisis(

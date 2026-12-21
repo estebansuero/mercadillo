@@ -330,6 +330,54 @@ export const InspectInputSchema = z.object({
 export type InspectInput = z.input<typeof InspectInputSchema>;
 export type InspectInputParsed = z.infer<typeof InspectInputSchema>;
 
+/** Inspección agrupada de finalistas (varios mercados en paralelo, en serie por mercado). */
+export const InspectBatchInputSchema = z.object({
+  objetivos: z
+    .array(
+      z.union([
+        HttpsUrlSchema,
+        z.string().trim().regex(/^b\d+\.\d+$/, "Referencia del índice: b1.17"),
+      ]),
+    )
+    .min(1)
+    .max(10)
+    .describe(
+      'De 1 a 10 URLs de anuncios o referencias del índice compacto (p. ej. ["b1.1", "b1.4", "b1.9"]). Los repetidos se inspeccionan una sola vez',
+    ),
+  incluir_imagenes: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Si es true, adjunta fotos de cada ficha repartiendo un tope seguro global (600 KB binarios) entre todo el lote",
+    ),
+  max_imagenes_por_anuncio: z
+    .int()
+    .min(1)
+    .max(3)
+    .default(2)
+    .describe("Fotos como máximo por anuncio (1 a 3)"),
+  usar_navegador: z
+    .boolean()
+    .default(true)
+    .describe(
+      "Permitir usar el navegador local del sistema (Chrome/Edge) en mercados sin HTML directo",
+    ),
+  modo_navegador: ModoNavegadorSchema.default("auto").describe(
+    "Modo de ejecución del navegador local: auto, headless, minimizado o visible",
+  ),
+  timeout_ms: z
+    .int()
+    .min(5_000)
+    .max(300_000)
+    .default(120_000)
+    .describe(
+      "Tiempo máximo del lote en ms (5000 a 300000). Las fichas que no empiecen a tiempo se devuelven como error",
+    ),
+});
+
+export type InspectBatchInput = z.input<typeof InspectBatchInputSchema>;
+export type InspectBatchInputParsed = z.infer<typeof InspectBatchInputSchema>;
+
 export const CompareListingItemSchema = z.object({
   mercado: MercadoSchema.optional(),
   id: z.string().trim().min(1).max(200).optional(),

@@ -2,8 +2,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import type { Readable, Writable } from "node:stream";
+import puppeteer, {
+  type Browser,
+  type ConnectionTransport,
+  type Page,
+} from "puppeteer-core";
 import {
+  obtenerRutaSesion,
   redondearEuros,
   textoIndicaSubasta,
   type Listing,
@@ -515,8 +521,77 @@ function normalizarImagenEbay(url: string): string {
 const navegadoresSinVentana = new WeakSet<Browser>();
 
 /**
+ * Transporte CDP por tuberías (`--remote-debugging-pipe`): mensajes JSON separados
+ * por `\0` en los descriptores 3 (escritura) y 4 (lectura) del proceso de Chrome.
+ * A diferencia del WebSocket, las tuberías se pueden `unref()`: un navegador ocioso
+ * del pool nunca impide que Node termine.
+ */
+class TransportePipe implements ConnectionTransport {
+  onmessage?: (message: string) => void;
+  onclose?: () => void;
+  #escritura: Writable;
+  #pendiente: Buffer[] = [];
+  #cerrado = false;
+
+  constructor(escritura: Writable, lectura: Readable) {
+    this.#escritura = escritura;
+    lectura.on("data", (trozo: Buffer) => this.#recibir(trozo));
+    lectura.on("close", () => this.onclose?.());
+    lectura.on("error", () => {});
+    escritura.on("error", () => {});
+  }
+
+  send(message: string): void {
+    if (this.#cerrado) return;
+    this.#escritura.write(message);
+    this.#escritura.write("\0");
+  }
+
+  #recibir(trozo: Buffer): void {
+    if (this.#cerrado) return;
+    this.#pendiente.push(trozo);
+    if (trozo.indexOf(0) === -1) return;
+    const todo = Buffer.concat(this.#pendiente);
+    let inicio = 0;
+    let fin = todo.indexOf(0);
+    while (fin !== -1) {
+      const mensaje = todo.toString("utf8", inicio, fin);
+      setImmediate(() => this.onmessage?.(mensaje));
+      inicio = fin + 1;
+      fin = todo.indexOf(0, inicio);
+    }
+    this.#pendiente = inicio >= todo.length ? [] : [todo.subarray(inicio)];
+  }
+
+  close(): void {
+    this.#cerrado = true;
+  }
+}
+
+/** Activa o suelta las referencias de un proceso hijo y sus tuberías en el bucle de eventos. */
+function retenerProceso(proceso: ChildProcess | null | undefined, retener: boolean): void {
+  if (!proceso) return;
+  try {
+    if (retener) proceso.ref();
+    else proceso.unref();
+  } catch {
+    // Proceso ya terminado
+  }
+  for (const flujo of proceso.stdio ?? []) {
+    const conRef = flujo as unknown as { ref?: () => void; unref?: () => void } | null;
+    try {
+      if (retener) conRef?.ref?.();
+      else conRef?.unref?.();
+    } catch {
+      // Flujo ya cerrado
+    }
+  }
+}
+
+/**
  * Lanza Chrome/Edge con interfaz real (no headless: Wallapop y eBay bloquean el
- * modo headless) pero sin crear ninguna ventana, y conecta Puppeteer por CDP.
+ * modo headless) pero sin crear ninguna ventana, y conecta Puppeteer por CDP
+ * a través de tuberías.
  */
 async function lanzarSinVentana(
   ejecutable: string,
@@ -528,43 +603,41 @@ async function lanzarSinVentana(
     [
       ...baseArgs,
       `--user-data-dir=${userDataDir}`,
-      "--remote-debugging-port=0",
+      "--remote-debugging-pipe",
       "--no-startup-window",
       // La ventana minimizada no está visible: evita que Chrome congele la página.
       "--disable-backgrounding-occluded-windows",
       "--disable-renderer-backgrounding",
       "--disable-background-timer-throttling",
     ],
-    { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
+    { windowsHide: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
   );
+  let temporizador: NodeJS.Timeout | null = null;
   try {
-    const endpoint = await new Promise<string>((resolve, reject) => {
-      let buffer = "";
-      const temporizador = setTimeout(
-        () => reject(new Error("Chrome no expuso el endpoint de DevTools a tiempo.")),
+    const escritura = proceso.stdio[3] as Writable | null;
+    const lectura = proceso.stdio[4] as Readable | null;
+    if (!escritura || !lectura) {
+      throw new Error("Chrome no abrió las tuberías de DevTools.");
+    }
+    const fallo = new Promise<never>((_, reject) => {
+      temporizador = setTimeout(
+        () => reject(new Error("Chrome no respondió a DevTools a tiempo.")),
         15_000,
       );
-      proceso.once("error", (err) => {
-        clearTimeout(temporizador);
-        reject(err);
-      });
-      proceso.once("exit", (code) => {
-        clearTimeout(temporizador);
-        reject(new Error(`Chrome terminó al arrancar (código ${code}).`));
-      });
-      proceso.stderr?.on("data", (d: Buffer) => {
-        buffer += d.toString();
-        const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/);
-        if (m?.[1]) {
-          clearTimeout(temporizador);
-          resolve(m[1]);
-        }
-      });
+      proceso.once("error", reject);
+      proceso.once("exit", (code) =>
+        reject(new Error(`Chrome terminó al arrancar (código ${code}).`)),
+      );
     });
-    const browser = await puppeteer.connect({
-      browserWSEndpoint: endpoint,
-      defaultViewport: { width: 1280, height: 900 },
-    });
+    // Evita un «unhandledRejection» si Chrome se cierra más tarde de forma normal.
+    fallo.catch(() => {});
+    const browser = await Promise.race([
+      puppeteer.connect({
+        transport: new TransportePipe(escritura, lectura),
+        defaultViewport: { width: 1280, height: 900 },
+      }),
+      fallo,
+    ]);
     navegadoresSinVentana.add(browser);
     return { browser, proceso };
   } catch (err) {
@@ -574,11 +647,22 @@ async function lanzarSinVentana(
       // El proceso puede no haber llegado a iniciarse (p. ej. EACCES)
     }
     throw err;
+  } finally {
+    if (temporizador) clearTimeout(temporizador);
   }
 }
 
-/** Crea una página sin robar el foco cuando el navegador se lanzó sin ventana. */
-async function nuevaPagina(browser: Browser): Promise<Page> {
+/**
+ * Crea una página sin robar el foco cuando el navegador se lanzó sin ventana.
+ * - Por defecto, en una ventana minimizada en segundo plano.
+ * - `fueraDePantalla`: ventana normal colocada muy lejos del escritorio (sin foco).
+ *   Una ventana minimizada deja la página «oculta» y Chrome no pinta fotogramas, así
+ *   que el scroll infinito de Wallapop (IntersectionObserver) nunca carga más anuncios.
+ */
+async function nuevaPagina(
+  browser: Browser,
+  opciones?: { fueraDePantalla?: boolean },
+): Promise<Page> {
   if (!navegadoresSinVentana.has(browser)) return browser.newPage();
   const sesion = await browser.target().createCDPSession();
   try {
@@ -588,7 +672,9 @@ async function nuevaPagina(browser: Browser): Promise<Page> {
         url: "about:blank",
         newWindow: true,
         background: true,
-        windowState: "minimized",
+        ...(opciones?.fueraDePantalla
+          ? { left: -32_000, top: -32_000, width: 1280, height: 900, windowState: "normal" }
+          : { windowState: "minimized" }),
       } as never)) as { targetId: string });
     } catch {
       // Versiones antiguas de Chromium o compositores (p. ej. Wayland/macOS) que no admiten
@@ -639,9 +725,506 @@ function crearDirectorioPerfilTemporal(ejecutable: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-browser-"));
 }
 
+// ─── Navegador persistente compartido (pool de una instancia por proceso) ──────
+
+/** Tiempo de inactividad por defecto antes de cerrar el navegador compartido. */
+export const IDLE_NAVEGADOR_MS_DEFECTO = 120_000;
+
 /**
- * Ejecuta una función con una instancia efímera y aislada del navegador local
- * del sistema (perfil temporal limpio que se elimina al cerrar).
+ * Milisegundos que el navegador compartido sigue abierto sin uso
+ * (`MERCADILLO_BROWSER_IDLE_MS`, 2 min por defecto). `0` desactiva la persistencia:
+ * se cierra en cuanto termina la última llamada que lo usa.
+ */
+export function leerIdleNavegadorMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MERCADILLO_BROWSER_IDLE_MS?.trim();
+  if (!raw) return IDLE_NAVEGADOR_MS_DEFECTO;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : IDLE_NAVEGADOR_MS_DEFECTO;
+}
+
+export type PerfilNavegador =
+  | { tipo: "persistente"; dir: string }
+  | { tipo: "efimero" };
+
+/**
+ * Perfil aislado propio de Mercadillo (nunca el del usuario: sin cuentas ni sesiones).
+ * - Por defecto: `browser-profile/` junto al archivo de sesión (respeta `MERCADILLO_SESSION_FILE`).
+ * - `MERCADILLO_BROWSER_PROFILE=efimero|false`: perfil temporal que se borra al cerrar.
+ * - `MERCADILLO_BROWSER_PROFILE=<ruta>`: otro directorio aislado.
+ */
+export function resolverPerfilNavegador(env: NodeJS.ProcessEnv = process.env): PerfilNavegador {
+  const raw = env.MERCADILLO_BROWSER_PROFILE?.trim();
+  if (raw && /^(efimero|efímero|temporal|false|0|no|off)$/i.test(raw)) {
+    return { tipo: "efimero" };
+  }
+  if (raw && !/^(true|1|s[ií]|on|persistente)$/i.test(raw)) {
+    return { tipo: "persistente", dir: path.resolve(raw) };
+  }
+  return {
+    tipo: "persistente",
+    dir: path.join(path.dirname(obtenerRutaSesion()), "browser-profile"),
+  };
+}
+
+/**
+ * ¿Sirve un navegador vivo en modo `vivo` para una llamada que pide `pedido`?
+ * - Uno con interfaz (`minimizado`/`visible`) sirve para `headless` (Vinted tras Wallapop).
+ * - Uno `visible` (depuración) sirve para `minimizado`.
+ * - `headless` no sirve para modos con interfaz, ni `minimizado` para `visible`
+ *   (quien pide `visible` quiere ver la ventana).
+ */
+export function modoNavegadorCompatible(
+  vivo: ModoNavegadorEfectivo,
+  pedido: ModoNavegadorEfectivo,
+): boolean {
+  if (vivo === pedido) return true;
+  if (pedido === "headless") return true;
+  if (pedido === "minimizado") return vivo === "visible";
+  return false;
+}
+
+function procesoVivo(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+const ARCHIVO_CERROJO_PERFIL = "mercadillo.lock";
+
+/**
+ * Detecta si otro proceso tiene abierto el perfil persistente: el cerrojo propio de
+ * Mercadillo (`mercadillo.lock` con el PID) o el de Chrome (`lockfile` exclusivo en
+ * Windows, `SingletonLock` → `host-PID` en Linux/macOS). Así nunca se le «pasa» la
+ * línea de comandos a un Chrome ajeno (que abriría una ventana en el otro proceso).
+ */
+export function perfilNavegadorOcupado(
+  dir: string,
+  plataforma: NodeJS.Platform = process.platform,
+): boolean {
+  try {
+    const pid = Number.parseInt(
+      fs.readFileSync(path.join(dir, ARCHIVO_CERROJO_PERFIL), "utf8").trim(),
+      10,
+    );
+    if (pid !== process.pid && procesoVivo(pid)) return true;
+  } catch {
+    // Sin cerrojo propio
+  }
+  if (plataforma === "win32") {
+    const lockfile = path.join(dir, "lockfile");
+    if (fs.existsSync(lockfile)) {
+      try {
+        fs.closeSync(fs.openSync(lockfile, "r+"));
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EBUSY" || code === "EPERM" || code === "EACCES") return true;
+      }
+    }
+  } else {
+    try {
+      const destino = fs.readlinkSync(path.join(dir, "SingletonLock"));
+      const pid = Number.parseInt(destino.split("-").pop() ?? "", 10);
+      if (procesoVivo(pid)) return true;
+    } catch {
+      // Sin cerrojo de Chrome
+    }
+  }
+  return false;
+}
+
+/** Instancia de navegador lanzada (real o simulada en tests). */
+export interface InstanciaNavegadorLanzada {
+  browser: Browser;
+  /** Modo real (puede ser `headless` si el modo con interfaz no pudo arrancar). */
+  modo: ModoNavegadorEfectivo;
+  /** Cierra el navegador de forma ordenada. */
+  cerrar: () => Promise<void>;
+  /** `true`: el navegador mantiene vivo el proceso de Node; `false`: no lo retiene. */
+  retener: (retener: boolean) => void;
+  /** Cierre síncrono de emergencia (evento `exit` de Node). */
+  matar: () => void;
+}
+
+export type LanzadorNavegador = (opciones: {
+  ejecutable: string;
+  userDataDir: string;
+  modo: ModoNavegadorEfectivo;
+}) => Promise<InstanciaNavegadorLanzada>;
+
+/** Lanzador real: Chrome/Edge del sistema por tuberías CDP. */
+const lanzadorSistema: LanzadorNavegador = async ({ ejecutable, userDataDir, modo }) => {
+  const baseArgs = [...argumentosNavegadorSistema(), "--hide-crash-restore-bubble"];
+
+  const desdePuppeteer = (browser: Browser, modoReal: ModoNavegadorEfectivo): InstanciaNavegadorLanzada => ({
+    browser,
+    modo: modoReal,
+    cerrar: () => cerrarNavegadorOrdenado(browser),
+    retener: (si) => retenerProceso(browser.process(), si),
+    matar: () => {
+      try {
+        browser.process()?.kill();
+      } catch {
+        // Ya terminó
+      }
+    },
+  });
+
+  const lanzarPuppeteer = async (headless: boolean): Promise<Browser> =>
+    puppeteer.launch({
+      executablePath: ejecutable,
+      headless,
+      userDataDir,
+      pipe: true,
+      // El pool gestiona las señales y el cierre (evita dobles `process.exit`).
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false,
+      args: headless ? [...baseArgs, "--disable-gpu"] : baseArgs,
+    });
+
+  if (modo === "minimizado") {
+    try {
+      const { browser, proceso } = await lanzarSinVentana(ejecutable, userDataDir, baseArgs);
+      return {
+        browser,
+        modo: "minimizado",
+        cerrar: async () => {
+          await cerrarNavegadorOrdenado(browser);
+          if (proceso.exitCode === null && proceso.signalCode === null) {
+            await Promise.race([
+              new Promise<void>((r) => proceso.once("exit", () => r())),
+              new Promise<void>((r) => setTimeout(r, 1_500)),
+            ]);
+            if (proceso.exitCode === null && proceso.signalCode === null) {
+              try {
+                proceso.kill();
+              } catch {
+                // Ya terminó
+              }
+            }
+          }
+        },
+        retener: (si) => retenerProceso(proceso, si),
+        matar: () => {
+          try {
+            proceso.kill();
+          } catch {
+            // Ya terminó
+          }
+        },
+      };
+    } catch {
+      return desdePuppeteer(await lanzarPuppeteer(true), "headless");
+    }
+  }
+  if (modo === "visible") {
+    try {
+      return desdePuppeteer(await lanzarPuppeteer(false), "visible");
+    } catch {
+      return desdePuppeteer(await lanzarPuppeteer(true), "headless");
+    }
+  }
+  return desdePuppeteer(await lanzarPuppeteer(true), "headless");
+};
+
+let lanzadorActual: LanzadorNavegador = lanzadorSistema;
+
+/**
+ * Solo para tests: sustituye el lanzador real por uno simulado (`null` restaura el real).
+ * Cierra antes cualquier navegador compartido abierto.
+ */
+export async function _configurarLanzadorNavegador(
+  lanzador: LanzadorNavegador | null,
+): Promise<void> {
+  await cerrarNavegadorPersistente();
+  lanzadorActual = lanzador ?? lanzadorSistema;
+  metricasPool.arranques = 0;
+  metricasPool.reutilizaciones = 0;
+}
+
+interface EntradaPool {
+  inst: InstanciaNavegadorLanzada;
+  /** Modo con el que se pidió el lanzamiento (el real puede haber caído a headless). */
+  modoPedido: ModoNavegadorEfectivo;
+  perfilPersistente: boolean;
+  userDataDir: string;
+  /** Llamadas que tienen pestañas trabajando ahora mismo. */
+  enUso: number;
+  temporizador: NodeJS.Timeout | null;
+  cierre: Promise<void> | null;
+}
+
+let pool: EntradaPool | null = null;
+let lanzamientoEnVuelo: Promise<EntradaPool> | null = null;
+/** Navegadores de un solo uso (pool ocupado en un modo incompatible). */
+const desechables = new Set<EntradaPool>();
+const metricasPool = { arranques: 0, reutilizaciones: 0 };
+let ganchosSalidaRegistrados = false;
+
+export interface EstadoNavegadorPersistente {
+  activo: boolean;
+  modo: ModoNavegadorEfectivo | null;
+  perfil_persistente: boolean;
+  /** Chromes arrancados por este proceso. */
+  arranques: number;
+  /** Llamadas atendidas con un Chrome que ya estaba abierto. */
+  reutilizaciones: number;
+  en_uso: number;
+  idle_ms: number;
+}
+
+/** Estado del navegador compartido (métricas objetivas de arranques y reutilizaciones). */
+export function estadoNavegadorPersistente(): EstadoNavegadorPersistente {
+  const vivo = pool !== null && pool.cierre === null && pool.inst.browser.connected;
+  return {
+    activo: vivo,
+    modo: vivo ? pool!.inst.modo : null,
+    perfil_persistente: vivo ? pool!.perfilPersistente : false,
+    arranques: metricasPool.arranques,
+    reutilizaciones: metricasPool.reutilizaciones,
+    en_uso: vivo ? pool!.enUso : 0,
+    idle_ms: leerIdleNavegadorMs(),
+  };
+}
+
+function borrarDirectorio(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    // Ignora bloqueos transitorios de ficheros en Windows al cerrar Chrome
+  }
+}
+
+function cerrarEntrada(entrada: EntradaPool): Promise<void> {
+  if (entrada.cierre) return entrada.cierre;
+  if (entrada.temporizador) {
+    clearTimeout(entrada.temporizador);
+    entrada.temporizador = null;
+  }
+  if (pool === entrada) pool = null;
+  desechables.delete(entrada);
+  entrada.cierre = (async () => {
+    // Retiene el proceso mientras se cierra para terminar de forma ordenada.
+    entrada.inst.retener(true);
+    await entrada.inst.cerrar().catch(() => {});
+    entrada.inst.retener(false);
+    if (entrada.perfilPersistente) {
+      try {
+        const cerrojo = path.join(entrada.userDataDir, ARCHIVO_CERROJO_PERFIL);
+        if (fs.readFileSync(cerrojo, "utf8").trim() === String(process.pid)) fs.rmSync(cerrojo, { force: true });
+      } catch {
+        // Sin cerrojo
+      }
+    } else {
+      borrarDirectorio(entrada.userDataDir);
+    }
+  })();
+  return entrada.cierre;
+}
+
+/**
+ * Cierra el navegador compartido (y cualquier navegador de un solo uso abierto).
+ * La CLI lo llama al terminar cada comando; el servidor MCP lo deja vivo hasta el
+ * tiempo de inactividad o hasta que el proceso termina.
+ */
+export async function cerrarNavegadorPersistente(): Promise<void> {
+  if (lanzamientoEnVuelo) await lanzamientoEnVuelo.catch(() => {});
+  const pendientes: Promise<void>[] = [];
+  if (pool) pendientes.push(cerrarEntrada(pool));
+  for (const d of [...desechables]) pendientes.push(cerrarEntrada(d));
+  await Promise.all(pendientes);
+}
+
+function registrarGanchosSalida(): void {
+  if (ganchosSalidaRegistrados) return;
+  ganchosSalidaRegistrados = true;
+  // El navegador ocioso no retiene el proceso: cuando Node se queda sin trabajo,
+  // `beforeExit` lo cierra limpiamente (la CLI y los tests nunca se cuelgan).
+  process.on("beforeExit", () => {
+    if (pool || desechables.size > 0) void cerrarNavegadorPersistente();
+  });
+  // Último recurso síncrono: que no quede ningún Chrome huérfano.
+  process.on("exit", () => {
+    for (const e of [pool, ...desechables]) {
+      if (e && !e.cierre) e.inst.matar();
+    }
+  });
+  for (const senal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(senal, () => {
+      // Si nadie más escucha la señal, imitamos el comportamiento por defecto (salir).
+      const soloNosotros = process.listenerCount(senal) <= 1;
+      void cerrarNavegadorPersistente().finally(() => {
+        if (soloNosotros) process.exit(senal === "SIGINT" ? 130 : 143);
+      });
+    });
+  }
+}
+
+/**
+ * Lanza una instancia: primero con el perfil aislado persistente y, si está en uso
+ * por otro proceso o Chrome no arranca con él, con un perfil temporal efímero.
+ */
+async function lanzarEntrada(
+  modo: ModoNavegadorEfectivo,
+  forzarEfimero: boolean,
+): Promise<EntradaPool> {
+  let ejecutable: string;
+  if (lanzadorActual === lanzadorSistema) {
+    const info = detectarNavegadorSistema();
+    if (!info.disponible || !info.ejecutable) {
+      throw new Error(
+        "No se encontró Chrome/Edge/Chromium instalado en el sistema (ni MERCADILLO_BROWSER_PATH).",
+      );
+    }
+    ejecutable = info.ejecutable;
+  } else {
+    ejecutable = "simulado";
+  }
+
+  const perfil = resolverPerfilNavegador();
+  if (!forzarEfimero && perfil.tipo === "persistente") {
+    let usable = false;
+    try {
+      fs.mkdirSync(perfil.dir, { recursive: true });
+      usable = !perfilNavegadorOcupado(perfil.dir);
+    } catch {
+      usable = false;
+    }
+    if (usable) {
+      try {
+        fs.writeFileSync(path.join(perfil.dir, ARCHIVO_CERROJO_PERFIL), String(process.pid), "utf8");
+        const inst = await lanzadorActual({ ejecutable, userDataDir: perfil.dir, modo });
+        metricasPool.arranques += 1;
+        return {
+          inst,
+          modoPedido: modo,
+          perfilPersistente: true,
+          userDataDir: perfil.dir,
+          enUso: 0,
+          temporizador: null,
+          cierre: null,
+        };
+      } catch {
+        // Perfil bloqueado o corrupto: seguimos con uno efímero sin fallar.
+        try {
+          fs.rmSync(path.join(perfil.dir, ARCHIVO_CERROJO_PERFIL), { force: true });
+        } catch {
+          // Sin cerrojo
+        }
+      }
+    }
+  }
+
+  const userDataDir = crearDirectorioPerfilTemporal(ejecutable);
+  try {
+    const inst = await lanzadorActual({ ejecutable, userDataDir, modo });
+    metricasPool.arranques += 1;
+    return {
+      inst,
+      modoPedido: modo,
+      perfilPersistente: false,
+      userDataDir,
+      enUso: 0,
+      temporizador: null,
+      cierre: null,
+    };
+  } catch (err) {
+    borrarDirectorio(userDataDir);
+    throw err;
+  }
+}
+
+function entradaSirve(entrada: EntradaPool, modo: ModoNavegadorEfectivo): boolean {
+  return (
+    modoNavegadorCompatible(entrada.inst.modo, modo) ||
+    modoNavegadorCompatible(entrada.modoPedido, modo)
+  );
+}
+
+function marcarEnUso(entrada: EntradaPool): void {
+  if (entrada.temporizador) {
+    clearTimeout(entrada.temporizador);
+    entrada.temporizador = null;
+  }
+  entrada.enUso += 1;
+  entrada.inst.retener(true);
+}
+
+async function adquirirNavegador(modo: ModoNavegadorEfectivo): Promise<EntradaPool> {
+  registrarGanchosSalida();
+  for (;;) {
+    if (lanzamientoEnVuelo) {
+      // Otra llamada ya está arrancando Chrome: se espera y se comparte.
+      await lanzamientoEnVuelo.catch(() => {});
+      continue;
+    }
+    const actual = pool;
+    if (actual && (actual.cierre !== null || !actual.inst.browser.connected)) {
+      await cerrarEntrada(actual);
+      continue;
+    }
+    if (actual) {
+      if (entradaSirve(actual, modo)) {
+        metricasPool.reutilizaciones += 1;
+        marcarEnUso(actual);
+        return actual;
+      }
+      if (actual.enUso === 0) {
+        // Vivo en headless y ahora hace falta interfaz: se relanza.
+        await cerrarEntrada(actual);
+        continue;
+      }
+      // Ocupado en un modo incompatible: navegador de un solo uso con perfil efímero
+      // (cerrar el compartido rompería las pestañas que están trabajando).
+      const desechable = await lanzarEntrada(modo, true);
+      desechables.add(desechable);
+      marcarEnUso(desechable);
+      return desechable;
+    }
+
+    const lanzamiento = lanzarEntrada(modo, false);
+    lanzamientoEnVuelo = lanzamiento;
+    try {
+      const nueva = await lanzamiento;
+      pool = nueva;
+      marcarEnUso(nueva);
+      return nueva;
+    } finally {
+      lanzamientoEnVuelo = null;
+    }
+  }
+}
+
+async function liberarNavegador(entrada: EntradaPool): Promise<void> {
+  entrada.enUso = Math.max(0, entrada.enUso - 1);
+  if (entrada.enUso > 0) return;
+  if (pool !== entrada || desechables.has(entrada)) {
+    await cerrarEntrada(entrada);
+    return;
+  }
+  const idleMs = leerIdleNavegadorMs();
+  if (idleMs === 0 || !entrada.inst.browser.connected) {
+    await cerrarEntrada(entrada);
+    return;
+  }
+  // Ocioso: no retiene el proceso y se cierra solo tras `idleMs` sin uso.
+  entrada.inst.retener(false);
+  entrada.temporizador = setTimeout(() => {
+    if (entrada.enUso === 0) void cerrarEntrada(entrada);
+  }, idleMs);
+  entrada.temporizador.unref();
+}
+
+/**
+ * Ejecuta una función con el navegador local del sistema, compartido dentro del
+ * proceso y con un perfil aislado propio de Mercadillo (sin cuentas del usuario).
+ * - Reutiliza el Chrome ya abierto si su modo sirve; se cierra tras
+ *   `MERCADILLO_BROWSER_IDLE_MS` sin uso (o al terminar si vale `0`).
+ * - Llamadas simultáneas comparten un único arranque (pestañas separadas).
  * - `minimizado`: Chrome con interfaz real pero sin ventanas visibles ni robo de foco.
  * - `visible`: ventana normal (depuración).
  * - Si el lanzamiento con interfaz falla (p. ej. servidor sin GUI), cae a `headless`.
@@ -650,73 +1233,11 @@ export async function conNavegadorSistema<T>(
   fn: (browser: Browser, modoReal: ModoNavegadorEfectivo) => Promise<T>,
   modo: ModoNavegadorEfectivo = "headless",
 ): Promise<T> {
-  const info = detectarNavegadorSistema();
-  if (!info.disponible || !info.ejecutable) {
-    throw new Error(
-      "No se encontró Chrome/Edge/Chromium instalado en el sistema (ni MERCADILLO_BROWSER_PATH).",
-    );
-  }
-
-  const userDataDir = crearDirectorioPerfilTemporal(info.ejecutable);
-  const baseArgs = argumentosNavegadorSistema();
-
-  let browser: Browser;
-  let proceso: ChildProcess | null = null;
-  let modoReal: ModoNavegadorEfectivo = modo;
-
-  const lanzarHeadless = () =>
-    puppeteer.launch({
-      executablePath: info.ejecutable as string,
-      headless: true,
-      userDataDir,
-      args: [...baseArgs, "--disable-gpu"],
-    });
-
-  if (modo === "headless") {
-    browser = await lanzarHeadless();
-  } else if (modo === "minimizado") {
-    try {
-      ({ browser, proceso } = await lanzarSinVentana(info.ejecutable, userDataDir, baseArgs));
-    } catch {
-      modoReal = "headless";
-      browser = await lanzarHeadless();
-    }
-  } else {
-    try {
-      browser = await puppeteer.launch({
-        executablePath: info.ejecutable,
-        headless: false,
-        userDataDir,
-        args: baseArgs,
-      });
-    } catch {
-      modoReal = "headless";
-      browser = await lanzarHeadless();
-    }
-  }
-
+  const entrada = await adquirirNavegador(modo);
   try {
-    return await fn(browser, modoReal);
+    return await fn(entrada.inst.browser, entrada.inst.modo);
   } finally {
-    await cerrarNavegadorOrdenado(browser);
-    if (proceso && proceso.exitCode === null) {
-      await Promise.race([
-        new Promise<void>((r) => proceso!.once("exit", () => r())),
-        new Promise<void>((r) => setTimeout(r, 1_500)),
-      ]);
-      if (proceso.exitCode === null) {
-        try {
-          proceso.kill();
-        } catch {
-          // Ya terminó
-        }
-      }
-    }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
-    } catch {
-      // Ignora bloqueos transitorios de ficheros en Windows al cerrar Chrome
-    }
+    await liberarNavegador(entrada);
   }
 }
 
@@ -744,8 +1265,9 @@ async function cerrarNavegadorOrdenado(browser: Browser): Promise<void> {
 async function prepararPagina(
   browser: Browser,
   bloquearImagenes = true,
+  opciones?: { fueraDePantalla?: boolean },
 ): Promise<Page> {
-  const page = await nuevaPagina(browser);
+  const page = await nuevaPagina(browser, opciones);
   await page.setViewport({ width: 1280, height: 900 });
   await page.setExtraHTTPHeaders({
     "Accept-Language": "es-ES,es;q=0.9",
@@ -1343,6 +1865,136 @@ async function extraerTarjetasEnPagina(
   }, mercado);
 }
 
+// ─── Wallapop: banner de cookies y «Cargar más» ──────────────────────────────
+
+type PaginaEvaluable = Pick<Page, "evaluate">;
+
+/** Pulsaciones de «Cargar más» en la pasada principal de Wallapop (`auto` / `maxima`). */
+export const CLICS_CARGAR_MAS_WALLAPOP = { auto: 3, maxima: 4 } as const;
+
+/**
+ * Cuántas veces pedir más anuncios en esta pasada: solo Wallapop y solo en la pasada
+ * principal (las pasadas por orden o franja ya son consultas distintas).
+ */
+export function clicsCargarMasWallapop(
+  mercado: Mercado,
+  tarea: Pick<TareaBusqueda, "etiqueta">,
+  control?: Pick<ControlRendimiento, "adaptativo">,
+): number {
+  if (mercado !== "wallapop" || tarea.etiqueta !== "principal") return 0;
+  return control?.adaptativo === false
+    ? CLICS_CARGAR_MAS_WALLAPOP.maxima
+    : CLICS_CARGAR_MAS_WALLAPOP.auto;
+}
+
+/**
+ * Pulsa «Rechazar todo» en el banner de consentimiento de Wallapop. Comprobado en vivo
+ * (dic. 2026): es un ConsentManager dentro del shadow DOM de `#cmpwrapper`, con el
+ * botón `a.cmpboxbtnno`. También cubre OneTrust/Didomi y botones por texto por si
+ * Wallapop cambia de proveedor. Devuelve `true` si encontró y pulsó el botón.
+ */
+export async function rechazarCookiesWallapop(page: PaginaEvaluable): Promise<boolean> {
+  return page.evaluate(() => {
+    const raices: Array<Document | ShadowRoot> = [];
+    const envoltorio = document.querySelector("#cmpwrapper");
+    if (envoltorio?.shadowRoot) raices.push(envoltorio.shadowRoot);
+    raices.push(document);
+    const selectores = [
+      "a.cmpboxbtnno",
+      ".cmpboxbtnno",
+      "#onetrust-reject-all-handler",
+      "#didomi-notice-disagree-button",
+    ];
+    for (const raiz of raices) {
+      for (const sel of selectores) {
+        const el = raiz.querySelector<HTMLElement>(sel);
+        if (el) {
+          el.click();
+          return true;
+        }
+      }
+    }
+    const textos =
+      /^(rechazar todo|rechazar todas|rechazar cookies|continuar sin aceptar|solo esenciales|s[oó]lo las esenciales)$/i;
+    for (const raiz of raices) {
+      for (const el of raiz.querySelectorAll<HTMLElement>(
+        "button, a[role='button'], [role='button']",
+      )) {
+        if (textos.test((el.textContent || "").replace(/\s+/g, " ").trim())) {
+          el.click();
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+}
+
+/** Anuncios distintos (`/item/…`) presentes ahora mismo en la búsqueda de Wallapop. */
+export async function contarTarjetasWallapop(page: PaginaEvaluable): Promise<number> {
+  return page.evaluate(
+    () =>
+      new Set(
+        Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/item/"]')).map(
+          (a) => a.href.split("?")[0],
+        ),
+      ).size,
+  );
+}
+
+/**
+ * Pide más anuncios en Wallapop: pulsa «Cargar más» (`<walla-button text="Cargar más">`,
+ * con el `<button>` real en su shadow DOM) la primera vez; después Wallapop usa scroll
+ * infinito, así que baja al final de la página.
+ */
+export async function pedirMasAnunciosWallapop(
+  page: PaginaEvaluable,
+): Promise<"boton" | "scroll" | "nada"> {
+  return page.evaluate(() => {
+    const esCargarMas = (t: string | null | undefined) =>
+      /^(cargar|ver) m[aá]s( productos| anuncios)?$/i.test((t || "").replace(/\s+/g, " ").trim());
+    for (const host of document.querySelectorAll<HTMLElement>("walla-button")) {
+      const interno = host.shadowRoot?.querySelector<HTMLElement>("button") ?? null;
+      if (
+        esCargarMas(host.getAttribute("text")) ||
+        esCargarMas(interno?.textContent) ||
+        esCargarMas(host.textContent)
+      ) {
+        host.scrollIntoView?.({ block: "center" });
+        (interno ?? host).click();
+        return "boton";
+      }
+    }
+    for (const b of document.querySelectorAll<HTMLElement>("button")) {
+      if (esCargarMas(b.textContent)) {
+        b.scrollIntoView?.({ block: "center" });
+        b.click();
+        return "boton";
+      }
+    }
+    if (!document.body) return "nada";
+    window.scrollTo(0, document.body.scrollHeight);
+    return "scroll";
+  });
+}
+
+/** Espera a que aparezcan tarjetas nuevas tras pedir más (devuelve el nuevo total). */
+export async function esperarMasTarjetasWallapop(
+  page: PaginaEvaluable,
+  antes: number,
+  timeoutMs = 6_000,
+  intervaloMs = 300,
+): Promise<number> {
+  const limite = Date.now() + timeoutMs;
+  let actual = antes;
+  while (Date.now() < limite) {
+    await new Promise((r) => setTimeout(r, intervaloMs));
+    actual = await contarTarjetasWallapop(page).catch(() => actual);
+    if (actual > antes) return actual;
+  }
+  return actual;
+}
+
 /**
  * Busca anuncios en un mercado concreto usando el navegador local del sistema.
  * Si la plataforma muestra verificación/bloqueo, devuelve `estado: "bloqueado"`
@@ -1403,6 +2055,8 @@ export async function buscarEnNavegadorMercado(
     // Wallapop hidrata precios/imágenes de tarjetas justo tras insertar los enlaces
     if (mercado === "wallapop") {
       await new Promise((r) => setTimeout(r, 800));
+      // Con el perfil persistente el rechazo queda guardado y el banner ya no vuelve.
+      await rechazarCookiesWallapop(page).catch(() => false);
     }
 
     const titulo = await page.title().catch(() => tituloInicial);
@@ -1431,6 +2085,11 @@ export async function buscarEnNavegadorMercado(
       };
     }
 
+    return { ok: true, anuncios: await extraerAnunciosActuales(page), status, url: page.url() };
+  };
+
+  /** Parsea las tarjetas presentes ahora mismo en la pestaña (Vinted, Wallapop, eBay). */
+  const extraerAnunciosActuales = async (page: Page): Promise<Listing[]> => {
     const tarjetas = await extraerTarjetasEnPagina(page, mercado);
     const anuncios: Listing[] = [];
     const vistos = new Set<string>();
@@ -1445,11 +2104,14 @@ export async function buscarEnNavegadorMercado(
       vistos.add(parsed.id);
       anuncios.push(parsed);
     }
-    return { ok: true, anuncios, status, url: page.url() };
+    return anuncios;
   };
 
   const ejecutar = async (browser: Browser): Promise<ResultadoBusquedaNavegador> => {
-    const page = await prepararPagina(browser, true);
+    // Wallapop necesita una página que se pinte (no minimizada) para el scroll infinito.
+    const page = await prepararPagina(browser, true, {
+      fueraDePantalla: clicsCargarMasWallapop(mercado, { etiqueta: "principal" }, control) > 0,
+    });
     const dedup = new Map<string, Listing>();
     let peticiones = 0;
     let algunaOk = false;
@@ -1527,6 +2189,32 @@ export async function buscarEnNavegadorMercado(
           if (nuevosLista.length === 0) break;
           // Modo auto: si la página ya casi no trae anuncios relevantes, no pidas la siguiente.
           if (control?.adaptativo && !rindeAnterior) break;
+
+          // Wallapop no pagina por URL: «Cargar más» y scroll infinito en la misma
+          // pestaña (sin recargar la búsqueda) mientras sigan llegando anuncios relevantes.
+          const clicsMax = clicsCargarMasWallapop(mercado, tarea, control);
+          for (let clic = 0; clic < clicsMax && aportados < tarea.limite; clic++) {
+            await new Promise((r) => setTimeout(r, PAUSA_ENTRE_PAGINAS_MS + Math.floor(Math.random() * 500)));
+            const antes = await contarTarjetasWallapop(page);
+            const accion = await pedirMasAnunciosWallapop(page);
+            if (accion === "nada") break;
+            peticiones += 1;
+            const despues = await esperarMasTarjetasWallapop(page, antes);
+            if (despues <= antes) break;
+            // Deja que se hidraten precios e insignias de envío de las tarjetas nuevas.
+            await new Promise((r) => setTimeout(r, 700));
+            const nuevosMas: Listing[] = [];
+            for (const a of await extraerAnunciosActuales(page)) {
+              if (aportados >= tarea.limite) break;
+              if (dedup.has(a.id)) continue;
+              dedup.set(a.id, a);
+              aportados += 1;
+              nuevosMas.push(a);
+            }
+            rindeAnterior = paginaRinde(control, nuevosMas);
+            if (nuevosMas.length === 0) break;
+            if (control?.adaptativo && !rindeAnterior) break;
+          }
         }
         if (primerFallo?.bloqueado) break;
       }
@@ -2193,6 +2881,7 @@ export async function inspeccionarEnNavegador(
 
         if (identificado.mercado === "wallapop") {
           await new Promise((r) => setTimeout(r, 800));
+          await rechazarCookiesWallapop(page).catch(() => false);
         }
 
         const tituloPag = await page.title().catch(() => tituloInicial);

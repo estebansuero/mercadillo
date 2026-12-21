@@ -25,6 +25,7 @@ import {
   HttpsUrlSchema,
   ImporteEurSchema,
   InspectInputSchema,
+  InspectBatchInputSchema,
   listarLotes,
   ListingSchema,
   MERCADOS,
@@ -44,6 +45,7 @@ import {
   estadoPresupuestoInspeccion,
   identificarAnuncio,
   inspeccionarAnuncio,
+  inspeccionarLote,
   leerCacheInspeccion,
   MERCADOS_REGISTRY,
   obtenerUrlSearxng,
@@ -58,9 +60,11 @@ import {
   formatearComparacion,
   formatearFiltrado,
   formatearInspeccion,
+  formatearInspeccionLote,
   formatearPlan,
   formatearSalud,
   resumirInspeccionSinBase64,
+  resumirInspeccionLoteSinBase64,
 } from "../cli/formatters.js";
 import { TARJETAS_TOOL_META } from "./ui.js";
 
@@ -760,6 +764,44 @@ export function registrarHerramientas(server: McpServer): void {
             data: img.data,
             mimeType: img.mimeType,
           });
+        }
+      }
+
+      return {
+        content,
+        structuredContent: structured,
+        ...(esError ? { isError: true } : {}),
+      };
+    },
+  );
+
+  // 3b. inspeccionar_lote
+  server.registerTool(
+    "inspeccionar_lote",
+    {
+      title: "Inspeccionar varios finalistas a la vez",
+      description:
+        "Abre de una vez de 1 a 10 fichas (URLs o refs del índice como [\"b1.1\", \"b1.4\", \"b1.9\"]) con la misma lectura que inspeccionar_anuncio: descripción completa, reservado, vendedor, garantía y envío real. Los mercados distintos van en paralelo compartiendo el mismo navegador local (pestañas separadas) y los de un mismo mercado en serie, con el ritmo y el presupuesto de fichas de cada plataforma. Los repetidos se abren una vez. Con incluir_imagenes=true adjunta hasta max_imagenes_por_anuncio fotos por ficha repartiendo un tope global de 600 KB (<1 MB MCP). Úsala en lugar de varias llamadas a inspeccionar_anuncio cuando ya tengas los finalistas.",
+      inputSchema: InspectBatchInputSchema,
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (entrada) => {
+      const lote = await inspeccionarLote(entrada);
+      const md = formatearInspeccionLote(lote, "markdown");
+      const structured = resumirInspeccionLoteSinBase64(lote);
+      const esError = !lote.ok && lote.resultados.every(
+        (r) => r.estado === "url_no_soportada" || r.estado === "error",
+      );
+
+      const content: Array<
+        | { type: "text"; text: string }
+        | { type: "image"; data: string; mimeType: string }
+      > = [{ type: "text", text: esError ? md : md + PISTA_MOSTRAR_ANUNCIOS }];
+      if (entrada.incluir_imagenes) {
+        for (const r of lote.resultados) {
+          for (const img of r.imagenes_adjuntas) {
+            content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+          }
         }
       }
 

@@ -8,7 +8,10 @@ import {
   type OpcionesEntrega,
   estimarCostePlataforma,
   InspectInputSchema,
+  InspectBatchInputSchema,
+  resolverReferencia as resolverReferenciaLote,
   type EstimacionCostePlataforma,
+  type InspectBatchInput,
   type InspectInput,
   type Listing,
   type Mercado,
@@ -32,7 +35,10 @@ import {
 } from "./ritmo.js";
 import {
   detectarNavegadorSistema,
+  estadoNavegadorPersistente,
   inspeccionarEnNavegador,
+  resolverModoNavegador,
+  type EstadoNavegadorPersistente,
   type ModoNavegadorEfectivo,
 } from "../browser/system-browser.js";
 
@@ -105,13 +111,20 @@ function normalizarMimeImagen(contentType: string | null): MimeImagenPermitido |
  * Descarga hasta `maxImagenes` fotos HTTPS validando MIME (`jpeg`/`webp`/`png`),
  * timeout de 5 s y límites estrictos de peso (180 KB/imagen, 600 KB total)
  * para mantenerse siempre por debajo del límite de 1 MB de MCP.
+ * `presupuestoBytes` reduce el total permitido (cupo de un anuncio dentro de un lote).
  */
 export async function descargarImagenesSeguras(
   urls: string[],
   maxImagenes: number,
   fetchImpl: typeof fetch = fetch,
+  presupuestoBytes: number = MAX_BYTES_TOTAL_IMAGENES,
 ): Promise<ResultadoDescargaImagenes> {
   const limite = Math.max(1, Math.min(4, maxImagenes));
+  const tope = Math.max(0, Math.min(MAX_BYTES_TOTAL_IMAGENES, Math.floor(presupuestoBytes)));
+  const motivoTope =
+    tope < MAX_BYTES_TOTAL_IMAGENES
+      ? `Supera el cupo de imágenes de este anuncio en el lote (${Math.round(tope / 1024)} KB; tope global ${MAX_BYTES_TOTAL_IMAGENES / 1024} KB).`
+      : `Supera el límite total de imágenes (${MAX_BYTES_TOTAL_IMAGENES / 1024} KB).`;
   const imagenes_adjuntas: ImagenAdjunta[] = [];
   const imagenes_omitidas: ImagenOmitida[] = [];
   let totalBytes = 0;
@@ -178,11 +191,8 @@ export async function descargarImagenesSeguras(
         });
         continue;
       }
-      if (totalBytes + buffer.byteLength > MAX_BYTES_TOTAL_IMAGENES) {
-        imagenes_omitidas.push({
-          url: parsed.href,
-          motivo: `Supera el límite total de imágenes (${MAX_BYTES_TOTAL_IMAGENES / 1024} KB).`,
-        });
+      if (totalBytes + buffer.byteLength > tope) {
+        imagenes_omitidas.push({ url: parsed.href, motivo: motivoTope });
         continue;
       }
 
@@ -490,5 +500,256 @@ async function inspeccionarAnuncioSinPresupuesto(
           aviso_parcial: avisoParcial,
         }
       : {}),
+  };
+}
+
+// ─── Inspección agrupada de finalistas ──────────────────────────────────────
+
+export interface ResultadoInspeccionLoteItem extends ResultadoInspeccionAnuncio {
+  /** Objetivo tal como lo pidió el agente (URL o referencia `b1.4`). */
+  objetivo: string;
+}
+
+export interface ResultadoInspeccionLote {
+  ok: boolean;
+  /** Objetivos distintos inspeccionados (sin repetidos). */
+  total_objetivos: number;
+  inspeccionados_ok: number;
+  /** Objetivos repetidos (misma URL o referencia) que no se volvieron a abrir. */
+  duplicados_omitidos: string[];
+  /** Un resultado por objetivo distinto, en el orden pedido. */
+  resultados: ResultadoInspeccionLoteItem[];
+  /** Mercados del lote: distintos en paralelo, cada uno en serie. */
+  grupos: Array<{ mercado: Mercado | null; objetivos: number }>;
+  modo_navegador_lote: ModoNavegadorEfectivo | null;
+  imagenes: {
+    solicitadas: boolean;
+    tope_bytes_binarios: number;
+    total_bytes_binarios: number;
+    adjuntas: number;
+    omitidas_por_cupo: number;
+  };
+  /** Arranques y reutilizaciones del navegador compartido al terminar el lote. */
+  navegador: EstadoNavegadorPersistente;
+  presupuesto_inspeccion: EstadoPresupuestoInspeccion;
+  tiempo_agotado: boolean;
+  latencia_ms: number;
+}
+
+export interface DependenciasInspeccionLote {
+  inspeccionar?: (entrada: InspectInput) => Promise<ResultadoInspeccionAnuncio>;
+  descargarImagenes?: (
+    urls: string[],
+    maxImagenes: number,
+    presupuestoBytes: number,
+  ) => Promise<ResultadoDescargaImagenes>;
+}
+
+interface ObjetivoLote {
+  objetivo: string;
+  url: string;
+  mercado: Mercado | null;
+}
+
+function resultadoFallidoLote(
+  obj: ObjetivoLote,
+  error: string,
+  inicio: number,
+): ResultadoInspeccionLoteItem {
+  return {
+    objetivo: obj.objetivo,
+    ok: false,
+    estado: "error",
+    mercado: obj.mercado,
+    url: obj.url,
+    modo_navegador_usado: null,
+    anuncio: null,
+    estimacion_coste: null,
+    imagenes_adjuntas: [],
+    imagenes_omitidas: [],
+    error,
+    latencia_ms: Date.now() - inicio,
+  };
+}
+
+/**
+ * Inspecciona de una vez varios finalistas (1 a 10 URLs o referencias `b1.4`):
+ * - Mercados distintos en paralelo (pestañas separadas del mismo Chrome compartido).
+ * - En serie dentro de cada mercado, con el ritmo por host y el presupuesto de fichas.
+ * - Repetidos una sola vez, respetando el orden pedido.
+ * - Con `incluir_imagenes`, reparte el tope global de 600 KB entre todos los anuncios.
+ */
+export async function inspeccionarLote(
+  entrada: InspectBatchInput,
+  deps: DependenciasInspeccionLote = {},
+): Promise<ResultadoInspeccionLote> {
+  const inicio = Date.now();
+  const parsed = InspectBatchInputSchema.parse(entrada);
+  const inspeccionar = deps.inspeccionar ?? inspeccionarAnuncio;
+  const descargar =
+    deps.descargarImagenes ??
+    ((urls: string[], max: number, presupuesto: number) =>
+      descargarImagenesSeguras(urls, max, fetch, presupuesto));
+
+  // 1. Resolver referencias y quitar repetidos (misma ficha) conservando el orden.
+  const unicos: ObjetivoLote[] = [];
+  const duplicados: string[] = [];
+  const vistos = new Set<string>();
+  for (const bruto of parsed.objetivos) {
+    const objetivo = bruto.trim();
+    let url = objetivo;
+    if (PATRON_REFERENCIA.test(objetivo)) {
+      const anuncio = resolverReferenciaLote(objetivo);
+      if (anuncio) url = anuncio.url;
+    }
+    const identificado = identificarAnuncio(url);
+    const clave = identificado ? identificado.url : url;
+    if (vistos.has(clave)) {
+      duplicados.push(objetivo);
+      continue;
+    }
+    vistos.add(clave);
+    unicos.push({
+      objetivo,
+      url: identificado?.url ?? url,
+      mercado: identificado?.mercado ?? null,
+    });
+  }
+
+  // 2. Un único modo de navegador para todo el lote: si alguna ficha necesita interfaz
+  //    (Wallapop/eBay), Vinted comparte ese mismo Chrome en vez de lanzar otro.
+  const mercadosNavegador = Array.from(
+    new Set(
+      unicos
+        .map((o) => o.mercado)
+        .filter((m): m is Mercado => m !== null && !MERCADOS_REGISTRY[m].soportaDirecto),
+    ),
+  );
+  const modoLote: ModoNavegadorEfectivo | null =
+    mercadosNavegador.length > 0
+      ? resolverModoNavegador(parsed.modo_navegador, mercadosNavegador)
+      : null;
+
+  // 3. Agrupar por mercado: grupos en paralelo, objetivos de un grupo en serie.
+  const grupos = new Map<string, ObjetivoLote[]>();
+  unicos.forEach((o, i) => {
+    const clave = o.mercado ?? `sin-mercado:${i}`;
+    grupos.set(clave, [...(grupos.get(clave) ?? []), o]);
+  });
+
+  const limite = inicio + parsed.timeout_ms;
+  let tiempoAgotado = false;
+  const porObjetivo = new Map<ObjetivoLote, ResultadoInspeccionLoteItem>();
+
+  await Promise.all(
+    Array.from(grupos.values()).map(async (grupo) => {
+      for (const obj of grupo) {
+        const restante = limite - Date.now();
+        if (restante <= 0) {
+          tiempoAgotado = true;
+          porObjetivo.set(
+            obj,
+            resultadoFallidoLote(
+              obj,
+              `No se abrió: se agotó el tiempo del lote (${parsed.timeout_ms} ms). Vuelve a pedir esta ficha sola si la necesitas.`,
+              Date.now(),
+            ),
+          );
+          continue;
+        }
+        const inicioObj = Date.now();
+        let temporizador: NodeJS.Timeout | null = null;
+        const caducidad = new Promise<null>((resolve) => {
+          temporizador = setTimeout(() => resolve(null), restante);
+        });
+        try {
+          const res = await Promise.race([
+            inspeccionar({
+              url: PATRON_REFERENCIA.test(obj.url) ? obj.objetivo : obj.url,
+              incluir_imagenes: false,
+              usar_navegador: parsed.usar_navegador,
+              ...(modoLote ? { modo_navegador: modoLote } : { modo_navegador: parsed.modo_navegador }),
+            }),
+            caducidad,
+          ]);
+          if (res === null) {
+            tiempoAgotado = true;
+            porObjetivo.set(
+              obj,
+              resultadoFallidoLote(
+                obj,
+                `La ficha no terminó dentro del tiempo del lote (${parsed.timeout_ms} ms).`,
+                inicioObj,
+              ),
+            );
+          } else {
+            porObjetivo.set(obj, { objetivo: obj.objetivo, ...res });
+          }
+        } catch (err) {
+          porObjetivo.set(
+            obj,
+            resultadoFallidoLote(
+              obj,
+              err instanceof Error ? err.message : "Error al inspeccionar el anuncio.",
+              inicioObj,
+            ),
+          );
+        } finally {
+          if (temporizador) clearTimeout(temporizador);
+        }
+      }
+    }),
+  );
+
+  const resultados = unicos.map((o) => porObjetivo.get(o)!);
+
+  // 4. Fotos: reparto justo del tope global entre los anuncios con fotos (lo que uno
+  //    no gasta pasa a los siguientes), para no superar nunca el límite de 1 MB de MCP.
+  let totalBytes = 0;
+  let adjuntas = 0;
+  let omitidasPorCupo = 0;
+  if (parsed.incluir_imagenes) {
+    const conFotos = resultados.filter(
+      (r) => r.ok && r.anuncio && (r.anuncio.imagenes.length > 0 || r.anuncio.imagen_url),
+    );
+    let restanteBytes = MAX_BYTES_TOTAL_IMAGENES;
+    for (let i = 0; i < conFotos.length; i++) {
+      const r = conFotos[i];
+      const anuncio = r.anuncio!;
+      const urls =
+        anuncio.imagenes.length > 0 ? anuncio.imagenes : anuncio.imagen_url ? [anuncio.imagen_url] : [];
+      const cupo = Math.floor(restanteBytes / (conFotos.length - i));
+      const desc = await descargar(urls, parsed.max_imagenes_por_anuncio, cupo);
+      r.imagenes_adjuntas = desc.imagenes_adjuntas;
+      r.imagenes_omitidas = desc.imagenes_omitidas;
+      restanteBytes -= desc.total_bytes_binarios;
+      totalBytes += desc.total_bytes_binarios;
+      adjuntas += desc.imagenes_adjuntas.length;
+      omitidasPorCupo += desc.imagenes_omitidas.filter((o) => /cupo|límite total/i.test(o.motivo)).length;
+    }
+  }
+
+  const presupuesto = estadoPresupuestoInspeccion();
+  for (const r of resultados) r.presupuesto_inspeccion = presupuesto;
+
+  return {
+    ok: resultados.some((r) => r.ok),
+    total_objetivos: unicos.length,
+    inspeccionados_ok: resultados.filter((r) => r.ok).length,
+    duplicados_omitidos: duplicados,
+    resultados,
+    grupos: Array.from(grupos.values()).map((g) => ({ mercado: g[0].mercado, objetivos: g.length })),
+    modo_navegador_lote: modoLote,
+    imagenes: {
+      solicitadas: parsed.incluir_imagenes,
+      tope_bytes_binarios: MAX_BYTES_TOTAL_IMAGENES,
+      total_bytes_binarios: totalBytes,
+      adjuntas,
+      omitidas_por_cupo: omitidasPorCupo,
+    },
+    navegador: estadoNavegadorPersistente(),
+    presupuesto_inspeccion: presupuesto,
+    tiempo_agotado: tiempoAgotado,
+    latencia_ms: Date.now() - inicio,
   };
 }

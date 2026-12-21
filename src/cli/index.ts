@@ -48,8 +48,10 @@ import {
 } from "../core/index.js";
 import {
   buscarEnFuentes,
+  cerrarNavegadorPersistente,
   identificarAnuncio,
   inspeccionarAnuncio,
+  inspeccionarLote,
   prepararBusqueda,
   probarSaludFuentes,
 } from "../markets/index.js";
@@ -61,6 +63,7 @@ import {
   formatearEstimacion,
   formatearFiltrado,
   formatearInspeccion,
+  formatearInspeccionLote,
   formatearPlan,
   formatearSalud,
   formatearSesion,
@@ -85,7 +88,8 @@ const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MC
 Uso
   mercadillo preparar "producto" [filtros] [--format json|markdown]
   mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--criterios JSON] [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
-  mercadillo inspeccionar <url|ref> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo inspeccionar <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo inspeccionar-lote <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--timeout MS] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
   mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--max-resultados N] [--format json|markdown]
   mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
@@ -117,13 +121,17 @@ Filtro de relevancia en 2 capas
      Con --criterios se aplican tus reglas (modelos, palabras_clave, obligatorias, variantes_excluidas,
      marcas, capacidad, talla, generacion) en vez de analizar la consulta automáticamente.
   2. Revisión del agente: lee el índice del lote (refs b1.17) y los dudosos, y usa "filtrar --criterios",
-     "--aceptar" / "--descartar" (acepta refs). "inspeccionar b1.17" abre la ficha de una ref.
+     "--aceptar" / "--descartar" (acepta refs). "inspeccionar b1.17" abre la ficha de una ref;
+     "inspeccionar-lote b1.1 b1.4 b2.3" abre hasta 10 finalistas (mercados en paralelo, en serie por mercado).
 
 Arquitectura (5 de 5 mercados en vivo sin API keys)
   - HTTP directo gratuito: Milanuncios y Cash Converters.
   - Navegador local (Chrome/Edge vía puppeteer-core, sin descargar Chromium): Wallapop y eBay (auto-minimizado en escritorio), Vinted (headless silencioso).
   - Respaldo opcional gratuito: SEARXNG_URL. Sin API keys.
   - Sesión persistente 24 h en ~/.mercadillo/sesion.json (override: MERCADILLO_SESSION_FILE).
+  - Perfil de navegador aislado propio en ~/.mercadillo/browser-profile (sin tus cuentas; MERCADILLO_BROWSER_PROFILE=efimero
+    para uno temporal). En "mcp" el navegador se reutiliza entre llamadas y se cierra tras 2 min sin uso
+    (MERCADILLO_BROWSER_IDLE_MS; 0 = cerrar al terminar cada llamada).
   - Envío honesto en 2 pasos: nunca inventa medias de envío; confirma el envío real con "inspeccionar".
 
 Repositorio y soporte
@@ -525,12 +533,14 @@ async function ejecutar(argv: string[]): Promise<void> {
       return;
     }
 
-    case "inspeccionar": {
+    case "inspeccionar":
+    case "inspeccionar-lote": {
       const { values, positionals } = parseArgs({
         args,
         options: {
           imagenes: { type: "boolean" },
           "max-imagenes": { type: "string" },
+          timeout: { type: "string" },
           "sin-navegador": { type: "boolean" },
           "modo-navegador": { type: "string" },
           format: { type: "string" },
@@ -538,9 +548,11 @@ async function ejecutar(argv: string[]): Promise<void> {
         allowPositionals: true,
       });
 
-      if (positionals.length !== 1) {
+      if (positionals.length === 0) {
         throw new Error(
-          "Uso: mercadillo inspeccionar <url|ref> [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]",
+          comando === "inspeccionar"
+            ? "Uso: mercadillo inspeccionar <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]"
+            : "Uso: mercadillo inspeccionar-lote <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--timeout MS] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]",
         );
       }
 
@@ -551,6 +563,29 @@ async function ejecutar(argv: string[]): Promise<void> {
         true,
       );
       const modoNavegador = parsearModoNavegador(values["modo-navegador"]);
+
+      if (comando === "inspeccionar-lote" || positionals.length > 1) {
+        const timeoutMs = parsearNumero(values.timeout, "timeout", true);
+        const lote = await inspeccionarLote({
+          objetivos: positionals,
+          incluir_imagenes: Boolean(values.imagenes),
+          ...(maxImagenes !== undefined
+            ? { max_imagenes_por_anuncio: Math.max(1, Math.min(3, maxImagenes)) }
+            : {}),
+          usar_navegador: !Boolean(values["sin-navegador"]),
+          ...(modoNavegador !== undefined ? { modo_navegador: modoNavegador } : {}),
+          ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+        });
+        console.log(formatearInspeccionLote(lote, formato));
+        if (
+          lote.resultados.every(
+            (r) => !r.ok && (r.estado === "error" || r.estado === "url_no_soportada"),
+          )
+        ) {
+          process.exitCode = 1;
+        }
+        return;
+      }
 
       const resultado = await inspeccionarAnuncio({
         url: positionals[0],
@@ -961,6 +996,7 @@ async function ejecutar(argv: string[]): Promise<void> {
   }
 }
 
+const comandoCli = process.argv[2];
 try {
   await ejecutar(process.argv.slice(2));
 } catch (error) {
@@ -978,4 +1014,8 @@ try {
     console.error(String(error));
   }
   process.exitCode = 1;
+} finally {
+  // Comandos de un solo disparo: cierra ya el navegador compartido (el servidor MCP
+  // lo mantiene vivo entre llamadas hasta MERCADILLO_BROWSER_IDLE_MS sin uso).
+  if (comandoCli !== "mcp") await cerrarNavegadorPersistente().catch(() => {});
 }

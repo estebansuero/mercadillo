@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -162,9 +163,81 @@ describe("CLI v2 agent-first commands & pipes", () => {
     assert.equal(sesClear.status, 0, sesClear.stderr);
     assert.equal(fs.existsSync(sessionFile), false);
   });
+
+  it("inspecciona varios finalistas con inspeccionar-lote e inspeccionar <ref1> <ref2> (dedup, caché y sin navegador)", () => {
+    const env = { MERCADILLO_SESSION_FILE: sessionFile };
+    const urlMa = "https://www.milanuncios.com/consolas/switch-oled-500001.htm";
+    const urlVi = "https://www.vinted.es/items/900002-kindle-paperwhite";
+    // Ficha de Milanuncios inspeccionada hace poco (caché local de inspecciones).
+    const hash = crypto.createHash("sha1").update(urlMa).digest("hex");
+    fs.mkdirSync(path.join(tmpDir, "cache"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "cache", `inspeccion-${hash}.json`),
+      JSON.stringify({
+        anuncio: {
+          mercado: "milanuncios",
+          id: "500001",
+          url: urlMa,
+          titulo: "Switch OLED",
+          precio_eur: 200,
+          envio_eur: null,
+          comisiones_eur: null,
+          envio_disponible: null,
+          estado: null,
+          ubicacion: "Madrid",
+          fecha_publicacion: null,
+          vendedor: null,
+          descripcion: "Perfecta, con caja",
+          imagen_url: null,
+          imagenes: [],
+          reservado: false,
+          vendedor_valoracion: null,
+          vendedor_opiniones: null,
+          garantia: null,
+          fuente_datos: "directo",
+        },
+        envio_detalle: null,
+        guardado_ms: Date.now(),
+      }),
+    );
+
+    const lote = runCli(
+      ["inspeccionar-lote", urlMa, urlVi, urlMa, "b99.1", "--sin-navegador"],
+      { env },
+    );
+    assert.equal(lote.status, 0, lote.stderr);
+    const data = JSON.parse(lote.stdout);
+    assert.equal(data.total_objetivos, 3);
+    assert.deepEqual(data.duplicados_omitidos, [urlMa]);
+    assert.deepEqual(
+      data.resultados.map((r) => r.objetivo),
+      [urlMa, urlVi, "b99.1"],
+      "conserva el orden pedido",
+    );
+    assert.equal(data.resultados[0].ok, true);
+    assert.equal(data.resultados[0].anuncio.descripcion, "Perfecta, con caja");
+    assert.equal(data.resultados[1].estado, "requiere_navegador");
+    assert.equal(data.resultados[2].ok, false);
+    assert.match(data.resultados[2].error, /no está en la sesión/);
+    assert.equal(data.navegador.arranques, 0, "sin navegador no arranca Chrome");
+
+    // «inspeccionar» con varios argumentos usa el mismo lote (markdown).
+    const multi = runCli(
+      ["inspeccionar", urlMa, urlVi, "--sin-navegador", "--format", "markdown"],
+      { env },
+    );
+    assert.equal(multi.status, 0, multi.stderr);
+    assert.match(multi.stdout, /^## Inspección de 2 finalistas \(1 ok\)/m);
+    assert.match(multi.stdout, /Switch OLED/);
+
+    // Sin objetivos: error de uso.
+    const vacio = runCli(["inspeccionar-lote"], { env });
+    assert.notEqual(vacio.status, 0);
+    assert.match(vacio.stderr, /inspeccionar-lote <url\|ref>/);
+  });
 });
 
-describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
+describe("MCP v2 stdio JSON-RPC handshake (10 tools & 3 prompts)", () => {
   let tmpDir;
   let sessionFile;
 
@@ -177,7 +250,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("ejecuta initialize, tools/list (8), prompts/list (3), prompts/get y tools/call con stdout 100% JSON-RPC limpio y stderr vacio", async () => {
+  it("ejecuta initialize, tools/list (10), prompts/list (3), prompts/get y tools/call con stdout 100% JSON-RPC limpio y stderr vacio", async () => {
     const child = spawn(process.execPath, [CLI_PATH, "mcp"], {
       env: { ...process.env, MERCADILLO_SESSION_FILE: sessionFile },
       stdio: ["pipe", "pipe", "pipe"],
@@ -252,6 +325,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
         "estado_fuentes",
         "filtrar_resultados",
         "inspeccionar_anuncio",
+        "inspeccionar_lote",
         "mostrar_anuncios",
         "preparar_busqueda",
         "registrar_anuncios",
@@ -264,6 +338,12 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
         "el agente debe pensar qué es el producto antes de buscar",
       );
       assert.ok(inspTool.inputSchema.properties.modo_navegador);
+      const loteTool = toolsList.result.tools.find((t) => t.name === "inspeccionar_lote");
+      assert.ok(loteTool.inputSchema.required.includes("objetivos"));
+      assert.equal(loteTool.inputSchema.properties.objetivos.maxItems, 10);
+      assert.equal(loteTool.inputSchema.properties.max_imagenes_por_anuncio.maximum, 3);
+      assert.ok(loteTool.inputSchema.properties.modo_navegador);
+      assert.ok(loteTool.inputSchema.properties.timeout_ms);
 
       // 2b. MCP Apps UI: SOLO mostrar_anuncios expone la UI (tools internas sin _meta.ui)
       const mostrarTool = toolsList.result.tools.find((t) => t.name === "mostrar_anuncios");
@@ -275,6 +355,7 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
         "analizar_mercado",
         "comparar_anuncios",
         "inspeccionar_anuncio",
+        "inspeccionar_lote",
         "preparar_busqueda",
         "registrar_anuncios",
         "estado_fuentes",
@@ -489,6 +570,34 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       assert.equal(inspBadUrl.error, undefined);
       assert.equal(inspBadUrl.result.isError, true);
       assert.equal(inspBadUrl.result.structuredContent.estado, "url_no_soportada");
+
+      // 9b. inspeccionar_lote (offline: sin navegador, repetidos y URL no soportada)
+      const lote = await rpc("tools/call", {
+        name: "inspeccionar_lote",
+        arguments: {
+          objetivos: [
+            "https://www.vinted.es/items/900002-kindle-paperwhite",
+            "https://example.com/not-a-listing",
+            "https://www.vinted.es/items/900002-kindle-paperwhite",
+          ],
+          usar_navegador: false,
+        },
+      });
+      assert.equal(lote.error, undefined);
+      const loteData = lote.result.structuredContent;
+      assert.equal(loteData.total_objetivos, 2);
+      assert.equal(loteData.duplicados_omitidos.length, 1);
+      assert.equal(loteData.resultados[0].estado, "requiere_navegador");
+      assert.equal(loteData.resultados[1].estado, "url_no_soportada");
+      assert.equal(loteData.resultados[0].objetivo, "https://www.vinted.es/items/900002-kindle-paperwhite");
+      assert.equal(lote.result.isError, undefined, "un requiere_navegador no es un error del lote");
+      assert.match(lote.result.content[0].text, /Inspección de 2 finalistas/);
+
+      const loteVacio = await rpc("tools/call", {
+        name: "inspeccionar_lote",
+        arguments: { objetivos: [] },
+      });
+      assert.ok(loteVacio.error || loteVacio.result.isError, "rechaza un lote vacío");
 
       // 10. estado_fuentes (comprobar_vivo=false; verifica navegador_sistema y ausencia de brave)
       const estado = await rpc("tools/call", {
