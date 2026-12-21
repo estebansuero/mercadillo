@@ -434,6 +434,60 @@ export function resolverReferencia(ref: string, ahoraMs?: number): Listing | nul
   return lote?.anuncios[Number(m[2])] ?? null;
 }
 
+/** Resuelve varias referencias cortas (`b1.40`); las que no están en sesión van aparte. */
+export function resolverReferencias(
+  refs: string[],
+  ahoraMs?: number,
+): { anuncios: Array<{ ref: string; anuncio: Listing }>; no_encontradas: string[] } {
+  const anuncios: Array<{ ref: string; anuncio: Listing }> = [];
+  const no_encontradas: string[] = [];
+  for (const ref of refs) {
+    const anuncio = resolverReferencia(ref, ahoraMs);
+    if (anuncio) anuncios.push({ ref: ref.trim(), anuncio });
+    else no_encontradas.push(ref);
+  }
+  return { anuncios, no_encontradas };
+}
+
+/** Campos que una ficha puede traer vacíos aunque la búsqueda ya los conociera. */
+const CAMPOS_COMPLETABLES = [
+  "estado",
+  "ubicacion",
+  "fecha_publicacion",
+  "vendedor",
+  "descripcion",
+  "imagen_url",
+  "reservado",
+  "es_subasta",
+  "envio_disponible",
+  "vendedor_valoracion",
+  "vendedor_opiniones",
+  "garantia",
+] as const satisfies readonly (keyof Listing)[];
+
+/**
+ * Completa un anuncio (p. ej. la ficha recién inspeccionada) con los datos que ya se
+ * conocían (búsqueda en sesión o caché) sin machacar nunca un dato con `null`: lo que
+ * trae `actual` manda y `previo` solo rellena huecos (estado, ubicación, fotos…).
+ */
+export function fusionarConDatosPrevios(actual: Listing, previo: Listing | null | undefined): Listing {
+  if (!previo) return actual;
+  const combinado: Listing = { ...actual };
+  const destino = combinado as Record<string, unknown>;
+  for (const campo of CAMPOS_COMPLETABLES) {
+    const valor = destino[campo];
+    const respaldo = previo[campo];
+    if ((valor === null || valor === undefined) && respaldo !== null && respaldo !== undefined) {
+      destino[campo] = respaldo;
+    }
+  }
+  if (combinado.imagenes.length === 0 && previo.imagenes.length > 0) {
+    combinado.imagenes = previo.imagenes;
+    combinado.imagen_url ??= previo.imagenes[0] ?? null;
+  }
+  return combinado;
+}
+
 /** Referencias cortas `bN.i` → `mercado:id`; el resto se deja igual. */
 function resolverClaves(claves: string[]): string[] {
   return claves.map((raw) => {

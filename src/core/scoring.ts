@@ -30,6 +30,11 @@ const FAMILIAS_RUIDO_DEFECTO: readonly (readonly string[])[] = [
   ["no funciona", "not working", "ne fonctionne pas", "non funziona", "nao funciona", "dysfonctionnement"],
   ["defectuoso", "defectuosa", "defectuosos", "defectuosas", "defectueux", "defectueuse", "difettoso", "faulty"],
   ["para reparar", "a reparar", "da riparare", "a reparer"],
+  // Servicios de reparación anunciados como si fueran el producto («Reparación Switch OLED»).
+  [
+    "reparacion", "reparaciones", "reparation", "reparations", "riparazione", "riparazioni",
+    "reparatie", "repair", "repair service", "repairs", "servicio de reparacion",
+  ],
 ];
 
 /**
@@ -46,7 +51,10 @@ const FAMILIAS_RUIDO_ACCESORIO: readonly (readonly string[])[] = [
   ["cargador", "cargadores", "chargeur", "caricabatterie", "charger", "carregador"],
   ["cable", "cables", "cavo"],
   ["manual", "manuales"],
-  ["mando", "mandos", "joystick"],
+  [
+    "mando", "mandos", "joystick", "joysticks", "manette", "manettes", "controller",
+    "controllers", "pro controller", "joy con", "joy cons", "joycon", "joycons", "gamepad",
+  ],
   ["cabezal", "cabezales", "cepillo", "cepillos", "brosse", "spazzola"],
   ["soporte", "soportes"],
   ["cuadro", "frameset", "frame set", "telaio"],
@@ -58,7 +66,7 @@ const FAMILIAS_RUIDO_ACCESORIO: readonly (readonly string[])[] = [
   ["motor", "moteur", "motore"],
   ["bateria", "baterias", "batterie", "battery", "batteria"],
   ["base de carga", "dock", "docking", "station de charge"],
-  ["empunadura", "mango"],
+  ["empunadura", "mango", "grip", "grips", "controller grip"],
   ["accesorios", "accesorio", "accessoires", "accessori", "accessories", "recambio original"],
 ];
 
@@ -71,17 +79,36 @@ const RUIDO_SOLO_AL_INICIO = new Set([
   "motor", "moteur", "motore", "bateria", "baterias", "batterie", "battery",
   "batteria", "base de carga", "dock", "docking", "station de charge", "empunadura",
   "mango", "accesorios", "accesorio", "accessoires", "accessori", "accessories",
-  "mando", "mandos", "joystick", "cabezal", "cabezales",
+  "mando", "mandos", "joystick", "joysticks", "manette", "manettes", "controller",
+  "controllers", "pro controller", "joy con", "joy cons", "joycon", "joycons", "gamepad",
+  "grip", "grips", "cabezal", "cabezales",
   "cepillo", "cepillos", "brosse", "spazzola", "soporte", "soportes", "cuadro",
   "frameset", "frame set", "telaio", "correa", "correas", "bracciale", "strap",
   "bracelet", "skin", "skins", "vinilo",
 ]);
+
+/**
+ * Lotes o paquetes de juegos/accesorios sin la consola («Lotto giochi Switch»,
+ * «Qware 16 pakket»). Cuentan como ruido al inicio del título o cuando el título no
+ * nombra el producto buscado; nunca cuando van como extra («Switch OLED + lote de juegos»).
+ */
+const RUIDO_LOTE_SIN_PRODUCTO: readonly string[] = [
+  "lote de juegos", "lote juegos", "lot de jeux", "lot jeux", "lotto giochi", "lotto di giochi",
+  "pakket", "spellen", "spellenpakket", "games bundle", "lot of games", "spielepaket",
+];
+
+/** Si el producto buscado ya es un juego o un lote, los lotes de juegos no son ruido. */
+const EXENCION_LOTES = [
+  "juego", "juegos", "jeu", "jeux", "gioco", "giochi", "spel", "spellen", "game", "games",
+  "spiel", "spiele", "lote", "lot", "lotto", "pakket", "pack", "bundle",
+];
 
 export const PALABRAS_RUIDO_DEFECTO = FAMILIAS_RUIDO_DEFECTO.flat();
 export const PALABRAS_RUIDO_ACCESORIO = FAMILIAS_RUIDO_ACCESORIO.flat();
 export const PALABRAS_RUIDO = [
   ...PALABRAS_RUIDO_ACCESORIO,
   ...PALABRAS_RUIDO_DEFECTO,
+  ...RUIDO_LOTE_SIN_PRODUCTO,
 ];
 
 export function normalizarTexto(texto: string): string {
@@ -125,7 +152,7 @@ function esAccesorioComoExtra(
   }
   // Precedido por "con", "incluye", "incluyendo", "mas", "+" (o encadenado con "y" tras ellos).
   const patronPrefijo = new RegExp(
-    `(?:^|\\s)(?:con|incluye|incluyendo|mas|y|\\+|with|avec|com|mit|inkl|incl|incluso|e)(?:\\s+[a-z0-9]+){0,3}\\s+(?:y\\s+|and\\s+|et\\s+)?${esc}(?:$|\\s)`,
+    `(?:^|\\s)(?:con|incluye|incluyendo|mas|y|\\+|with|avec|com|mit|met|inkl|incl|inclusief|incluso|e)(?:\\s+[a-z0-9]+){0,3}\\s+(?:y\\s+|and\\s+|et\\s+)?${esc}(?:$|\\s)`,
   );
   if (patronPrefijo.test(tituloNormalizado)) {
     return true;
@@ -183,15 +210,36 @@ export function detectarRuido(
     }
     for (const palabra of familia) {
       if (!contieneTermino(tituloNorm, palabra)) continue;
+      // «Controller DJ/MIDI» es un aparato completo, no un mando suelto.
+      if (
+        (palabra === "controller" || palabra === "controllers") &&
+        /(?:^|\s)controllers?\s+(?:dj|midi|daw)(?:$|\s)/.test(tituloNorm)
+      ) {
+        continue;
+      }
       if (RUIDO_SOLO_AL_INICIO.has(palabra)) {
-        const esc = escaparRegex(palabra);
-        const alInicio = new RegExp(
-          `^(?:(?:nuevo|nueva|original|oficial|new|neuf|nuovo)\\s+)?${esc}(?:$|\\s)|(?:^|\\s)(?:solo|only|seulement|just)\\s+(?:el\\s+|la\\s+|the\\s+|le\\s+)?${esc}(?:$|\\s)`,
-        );
-        if (alInicio.test(tituloNorm)) motivos.push(palabra);
+        if (empiezaPorTermino(tituloNorm, palabra)) motivos.push(palabra);
         continue;
       }
       if (!esAccesorioComoExtra(tituloNorm, palabra)) {
+        motivos.push(palabra);
+      }
+    }
+  }
+
+  // Lotes/paquetes de juegos o accesorios sin la consola: ruido al inicio del título o
+  // si el título no nombra el producto; nunca como extra de un bundle con la consola.
+  const buscaLote =
+    Boolean(productoNorm) &&
+    (EXENCION_LOTES.some((v) => contieneTermino(productoNorm, v)) ||
+      RUIDO_LOTE_SIN_PRODUCTO.some((v) => contieneTermino(productoNorm, v)));
+  if (!buscaLote) {
+    const nombraProducto = tituloNombraProducto(tituloNorm, productoNorm);
+    for (const palabra of RUIDO_LOTE_SIN_PRODUCTO) {
+      if (!contieneTermino(tituloNorm, palabra)) continue;
+      if (empiezaPorTermino(tituloNorm, palabra)) {
+        motivos.push(palabra);
+      } else if (!esAccesorioComoExtra(tituloNorm, palabra) && !nombraProducto) {
         motivos.push(palabra);
       }
     }
@@ -201,6 +249,34 @@ export function detectarRuido(
     es_ruido: motivos.length > 0,
     motivos: Array.from(new Set(motivos)),
   };
+}
+
+/**
+ * ¿El título empieza por el término (admite «nuevo», «pack», «2x», «pareja de»…) o lo
+ * precede «solo/only»? Así se distingue «Mando Pro Switch» (accesorio) de
+ * «Switch OLED con mando» (bundle).
+ */
+function empiezaPorTermino(tituloNorm: string, termino: string): boolean {
+  const esc = escaparRegex(termino);
+  const alInicio = new RegExp(
+    `^(?:(?:nuevo|nueva|nuevos|nuevas|original|originales|oficial|new|neuf|nuovo|nuova|pack|set|kit|lote|lot|lotto|par|pareja|paire|coppia|\\d+x?|x\\d+|de|of|di)\\s+){0,3}${esc}(?:$|\\s)|(?:^|\\s)(?:solo|only|seulement|just)\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+|the\\s+|le\\s+|les\\s+)?${esc}(?:$|\\s)`,
+  );
+  return alInicio.test(tituloNorm);
+}
+
+/** Palabras vacías que no cuentan al comprobar si un título nombra el producto. */
+const VACIAS_PRODUCTO = new Set(["de", "del", "la", "el", "los", "las", "the", "y", "con", "para"]);
+
+/**
+ * ¿El título nombra el producto buscado? Exige todas sus palabras significativas salvo
+ * la primera (suele ser la marca: «Switch OLED» basta para «Nintendo Switch OLED»).
+ */
+function tituloNombraProducto(tituloNorm: string, productoNorm: string): boolean {
+  if (!productoNorm) return false;
+  const palabras = productoNorm.split(" ").filter((p) => p && !VACIAS_PRODUCTO.has(p));
+  if (palabras.length === 0) return false;
+  const exigidas = palabras.length >= 2 ? palabras.slice(1) : palabras;
+  return exigidas.every((p) => contieneTermino(tituloNorm, p));
 }
 
 export function esPosibleRuido(
@@ -1110,6 +1186,7 @@ export interface CandidatoDestacado {
 /**
  * Los mejores anuncios ya ordenados por el análisis (relevantes y comprables en la
  * modalidad, o elegibles por override) con su ref, listos para `inspeccionar_lote`.
+ * Excluye por defecto los `posible_ruido` salvo que no quede ningún candidato limpio.
  */
 export function seleccionarMejoresCandidatos(
   analisis: AnalisisMercado,
@@ -1117,10 +1194,13 @@ export function seleccionarMejoresCandidatos(
   max = 8,
 ): CandidatoDestacado[] {
   if (max <= 0) return [];
-  return analisis.anuncios
-    .filter(
-      (a) => a.relevancia !== "baja" && a.disponible_para_modalidad && a.precio_eur !== null,
-    )
+  const elegibles = analisis.anuncios.filter(
+    (a) => a.relevancia !== "baja" && a.disponible_para_modalidad && a.precio_eur !== null,
+  );
+  // Fuera los posibles accesorios/lotes/reparaciones (los aceptados por el agente ya
+  // llegan sin ruido); solo si no queda ninguno limpio se devuelven los dudosos.
+  const sinRuido = elegibles.filter((a) => !a.posible_ruido);
+  return (sinRuido.length > 0 ? sinRuido : elegibles)
     .slice(0, max)
     .map((a) => ({
       ref: refDe(a),

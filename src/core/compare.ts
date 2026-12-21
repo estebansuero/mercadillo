@@ -58,6 +58,31 @@ function mercadoDesdeUrl(url: string): Mercado | undefined {
   return undefined;
 }
 
+function formatearEurNota(valor: number): string {
+  return `${valor.toFixed(2).replace(".", ",").replace(/,00$/, "")} €`;
+}
+
+/**
+ * Con el envío ya confirmado (ficha inspeccionada o importe dado por el agente), la
+ * nota de la plataforma no debe seguir diciendo que el envío «debe confirmarse en el
+ * anuncio»: se quita esa coletilla y se indica el importe confirmado.
+ */
+export function ajustarNotaEnvioConfirmado(nota: string | null, envioEur: number): string {
+  const base = (nota ?? "")
+    .replace(
+      /;?\s*(?:para [^.;]*?\s)?el envío (?:depende|varía)[^.;]*?(?:;\s*)?(?:debe confirmarse|confirma el importe) en (?:el anuncio|la ficha)/gi,
+      "",
+    )
+    .replace(/\.;\s*(\p{Ll})/gu, (_, letra: string) => `. ${letra.toUpperCase()}`)
+    .replace(/\.{2,}/g, ".")
+    .replace(/\s+\./g, ".")
+    .trim();
+  if (/env[ií]o gratis confirmado|env[ií]o confirmado/i.test(base)) return base;
+  const confirmado =
+    envioEur === 0 ? "Envío gratis confirmado." : `Envío confirmado: ${formatearEurNota(envioEur)}.`;
+  return base ? `${base} ${confirmado}` : confirmado;
+}
+
 export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
   const {
     anuncios,
@@ -210,7 +235,13 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
         precioNuevoCents !== null && estimadoCents !== null
           ? desdeCentimos(precioNuevoCents - estimadoCents)
           : null,
-      nota_estimacion: estimacion?.nota ?? null,
+      nota_estimacion:
+        estimacion &&
+        envioConfirmado !== null &&
+        modalidad === "envio" &&
+        anuncio.envio_disponible !== false
+          ? ajustarNotaEnvioConfirmado(estimacion.nota, envioConfirmado)
+          : (estimacion?.nota ?? null),
     };
   });
 

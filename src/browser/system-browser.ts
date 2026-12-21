@@ -2504,6 +2504,33 @@ export interface ResultadoDetalleWallapop {
   envioDetalle: string | null;
 }
 
+const ESTADOS_VINTED =
+  "Nuevo con etiquetas|Nuevo sin etiquetas|Muy bueno|Bueno|Satisfactorio|Como nuevo|Usado|Nuevo";
+
+/**
+ * Estado de una ficha de Vinted: primero el atributo «Estado» del DOM, luego el texto
+ * de la página («Estado\nMuy bueno») y, por último, el `itemCondition` del JSON-LD
+ * (solo «Nuevo»: `UsedCondition` no dice cuánto uso tiene). Función pura para pruebas.
+ */
+export function extraerEstadoVinted(fuentes: {
+  atributos?: string | null;
+  texto?: string | null;
+  itemCondition?: unknown;
+}): string | null {
+  const enAtributo = (fuentes.atributos ?? "").match(
+    new RegExp(`(?:^|\\n|Estado\\s*:?\\s*)(${ESTADOS_VINTED})\\b`, "i"),
+  );
+  if (enAtributo?.[1]) return limpiarTextoBreve(enAtributo[1], 120);
+  const enTexto = (fuentes.texto ?? "").match(
+    new RegExp(`Estado\\s*:?\\s*\\n?\\s*(${ESTADOS_VINTED})\\b`, "i"),
+  );
+  if (enTexto?.[1]) return limpiarTextoBreve(enTexto[1], 120);
+  if (typeof fuentes.itemCondition === "string" && /NewCondition/i.test(fuentes.itemCondition)) {
+    return "Nuevo";
+  }
+  return null;
+}
+
 /**
  * Extrae el detalle completo de un anuncio de Wallapop a partir de `#__NEXT_DATA__`
  * (`item`, `itemSeller`, `itemDeliveryInfo`), `JSON-LD` y respaldo DOM.
@@ -2765,15 +2792,29 @@ export function extraerDetalleWallapopDeNextData(
   const nextImgs: string[] = [];
   if (Array.isArray(item?.images)) {
     for (const imgEntry of item.images) {
+      if (typeof imgEntry === "string") {
+        nextImgs.push(imgEntry);
+        continue;
+      }
       if (!imgEntry || typeof imgEntry !== "object") continue;
       const urls = (imgEntry as { urls?: Record<string, unknown> }).urls;
       const candidata = urls?.medium ?? urls?.big ?? urls?.small;
       if (typeof candidata === "string") nextImgs.push(candidata);
     }
   }
+  const ldImgs: string[] = [];
+  if (typeof productLd?.image === "string") ldImgs.push(productLd.image);
+  else if (Array.isArray(productLd?.image)) {
+    for (const i of productLd.image) if (typeof i === "string") ldImgs.push(i);
+  }
+  // Fotos SOLO del anuncio principal: `item.images` de __NEXT_DATA__ y, si falta, el
+  // JSON-LD del producto. Las imágenes del DOM (que incluyen tarjetas de «similares» y
+  // «recomendados») solo se usan como último recurso y ya vienen limitadas a la galería.
+  const fuenteImagenes =
+    nextImgs.length > 0 ? nextImgs : ldImgs.length > 0 ? ldImgs : dom.imgs;
   const imagenes = Array.from(
     new Set(
-      [...nextImgs, ...dom.imgs]
+      fuenteImagenes
         .filter((u) => !u.includes("placeholder") && u.includes("cdn.wallapop.com"))
         .map((u) => normalizarUrlImagenHttps(u))
         .filter((u): u is string => u !== null),
@@ -2986,6 +3027,19 @@ export async function inspeccionarEnNavegador(
                 continue;
             } else if (mkt === "wallapop") {
               if (!src.includes("cdn.wallapop.com")) continue;
+              // Las tarjetas de «similares/recomendados» enlazan a otros /item/ y viven
+              // en secciones propias: sus fotos no son del anuncio.
+              if (img.closest('a[href*="/item/"]')) continue;
+              let relacionada = false;
+              let nodo: Element | null = img.parentElement;
+              for (let i = 0; nodo && i < 14; i++, nodo = nodo.parentElement) {
+                const marca = `${nodo.getAttribute("class") || ""} ${nodo.getAttribute("data-testid") || ""} ${nodo.getAttribute("aria-label") || ""} ${nodo.id || ""}`;
+                if (/similar|related|recommend|relacionad|recomendad|otros-productos|more-items/i.test(marca)) {
+                  relacionada = true;
+                  break;
+                }
+              }
+              if (relacionada) continue;
             } else if (mkt === "ebay") {
               if (!src.includes("ebayimg.com/images/g/")) continue;
             }
@@ -3019,12 +3073,33 @@ export async function inspeccionarEnNavegador(
             }
           }
 
+          // Vinted: el bloque de atributos (Marca, Talla, Estado…) suele quedar más allá
+          // de los primeros 7000 caracteres (menú de categorías): se lee aparte.
+          let vintedEstado = "";
+          let vintedDetalle = "";
+          if (mkt === "vinted") {
+            vintedEstado = Array.from(
+              document.querySelectorAll(
+                '[data-testid="item-attributes-status"], [data-testid*="item-attributes-status"], [data-testid*="item-status"], [itemprop="itemCondition"]',
+              ),
+            )
+              .map((el) => el.textContent?.replace(/\s+/g, " ").trim() || "")
+              .filter(Boolean)
+              .join("\n")
+              .slice(0, 400);
+            const completo = document.body?.innerText || "";
+            const idx = completo.search(/\nEstado\s*\n|\nEstado\s*:/);
+            vintedDetalle = idx >= 0 ? completo.slice(Math.max(0, idx - 400), idx + 600) : "";
+          }
+
           return {
             jsonLds,
             nextData,
             h1,
             desc,
             bodyText,
+            vintedEstado,
+            vintedDetalle,
             imgs,
             seller,
             vendedorId,
@@ -3156,6 +3231,12 @@ export async function inspeccionarEnNavegador(
             /^(Usado|De segunda mano|Nuevo|Como nuevo|Abierto,\s*sin usar|Reacondicionado|Para piezas)/i,
           );
           estado = limpiarTextoBreve(mCond?.[1], 120);
+        } else if (identificado.mercado === "vinted") {
+          estado = extraerEstadoVinted({
+            atributos: dom.vintedEstado,
+            texto: `${dom.vintedDetalle}\n${dom.bodyText}`,
+            itemCondition: offers?.itemCondition,
+          });
         } else {
           const estadoMatch = dom.bodyText.match(
             /Estado\s*\n?\s*(Nuevo con etiquetas|Nuevo sin etiquetas|Muy bueno|Bueno|Satisfactorio|Como nuevo|Usado|Nuevo)/i,
@@ -3196,7 +3277,7 @@ export async function inspeccionarEnNavegador(
           }
         }
 
-        const fechaMatch = dom.bodyText.match(/Subido\s+([^\n·]{3,40})/i);
+        const fechaMatch = `${dom.bodyText}\n${dom.vintedDetalle}`.match(/Subido\s+([^\n·]{3,40})/i);
         const fechaPublicacion = limpiarTextoBreve(fechaMatch?.[1], 80);
 
         const availability =

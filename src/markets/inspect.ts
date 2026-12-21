@@ -7,6 +7,8 @@ import {
   opcionesEntrega,
   type OpcionesEntrega,
   estimarCostePlataforma,
+  extraerGarantiaDeTexto,
+  fusionarConDatosPrevios,
   InspectInputSchema,
   InspectBatchInputSchema,
   resolverReferencia as resolverReferenciaLote,
@@ -302,6 +304,19 @@ export function construirEstimacionInspeccion(
  * - Vinted, Wallapop y eBay vía navegador local del sistema si está
  *   habilitado y disponible (auto-minimizado para Wallapop/eBay, headless para Vinted).
  */
+/**
+ * Ficha lista para devolver: completa los huecos con lo que ya se sabía de la búsqueda
+ * (`previo`, sin machacar nada con null) y, si no trae garantía, la busca en la
+ * descripción («1 año de garantía», «garantía hasta…»; nunca «sin garantía»).
+ */
+export function completarFicha(anuncio: Listing, previo: Listing | null | undefined): Listing {
+  const combinado = fusionarConDatosPrevios(anuncio, previo);
+  if (combinado.garantia) return combinado;
+  const garantia =
+    extraerGarantiaDeTexto(combinado.descripcion) ?? extraerGarantiaDeTexto(combinado.titulo);
+  return garantia ? { ...combinado, garantia } : combinado;
+}
+
 export async function inspeccionarAnuncio(
   entrada: InspectInput,
 ): Promise<ResultadoInspeccionAnuncio> {
@@ -419,6 +434,16 @@ async function inspeccionarAnuncioSinPresupuesto(
   let detalleParcial = false;
   let avisoParcial: string | null = null;
 
+  if (anuncio) {
+    // La ficha manda, pero si llega sin estado/ubicación/fotos que la búsqueda sí
+    // tenía (Vinted), se conservan: nunca se machaca un dato conocido con null.
+    anuncio = completarFicha(
+      anuncio,
+      buscarAnuncioEnSesion(identificado.mercado, identificado.id) ??
+        buscarAnuncioEnCacheBusqueda(identificado.mercado, identificado.id),
+    );
+  }
+
   if (anuncio && !desdeCacheInspeccion && estado === "ok") {
     guardarCacheInspeccion(identificado.url, anuncio, envioDetalle);
   }
@@ -431,7 +456,7 @@ async function inspeccionarAnuncioSinPresupuesto(
       buscarAnuncioEnSesion(identificado.mercado, identificado.id) ??
       buscarAnuncioEnCacheBusqueda(identificado.mercado, identificado.id);
     if (respaldo) {
-      anuncio = respaldo;
+      anuncio = completarFicha(respaldo, null);
       detalleParcial = true;
       avisoParcial = error;
       estado = "ok";

@@ -89,8 +89,11 @@ export {
   type AnalisisMercado,
 } from "./scoring.js";
 
+export { extraerGarantiaDeTexto } from "./garantia.js";
+
 export {
   compararAnuncios,
+  ajustarNotaEnvioConfirmado,
   type AnuncioComparado,
   type ResultadoComparacion,
 } from "./compare.js";
@@ -112,6 +115,8 @@ export {
   referenciasDeLotes,
   rangoBusquedaDeLotes,
   resolverReferencia,
+  resolverReferencias,
+  fusionarConDatosPrevios,
   PATRON_REFERENCIA,
   type LoteSesion,
   type ResumenLote,

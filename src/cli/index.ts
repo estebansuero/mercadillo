@@ -36,7 +36,9 @@ import {
   MODOS_NAVEGADOR,
   ModoNavegadorSchema,
   obtenerLotes,
+  PATRON_REFERENCIA,
   rangoBusquedaDeLotes,
+  resolverReferencias,
   ORDENES,
   OrdenBusquedaSchema,
   type CompareInput,
@@ -51,9 +53,11 @@ import {
 import {
   buscarEnFuentes,
   cerrarNavegadorPersistente,
+  completarFicha,
   identificarAnuncio,
   inspeccionarAnuncio,
   inspeccionarLote,
+  leerCacheInspeccion,
   prepararBusqueda,
   probarSaludFuentes,
 } from "../markets/index.js";
@@ -89,12 +93,12 @@ const AYUDA = `Mercadillo v${leerVersion()} · Segunda mano en España (CLI + MC
 
 Uso
   mercadillo preparar "producto" [filtros] [--format json|markdown]
-  mercadillo buscar "producto" [filtros] [--profundidad auto|maxima] [--alt "consulta"]... [--criterios JSON] [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
+  mercadillo buscar "producto" [filtros] [--presupuesto N] [--profundidad auto|maxima] [--alt "consulta"]... [--criterios JSON|@archivo.json] [--limite N] [--max-resultados N] [--modalidad envio|recogida] [--sin-ruido] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo inspeccionar <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo inspeccionar-lote <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--timeout MS] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
-  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
-  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--incluir-subastas] [--incluir-reservados] [--incluir-solo-recogida] [--max-resultados N] [--format json|markdown]
-  mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
+  mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON|@archivo.json] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
+  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON|@archivo.json] [--incluir-subastas] [--incluir-reservados] [--incluir-solo-recogida] [--max-resultados N] [--format json|markdown]
+  mercadillo comparar <archivo.json | - | busqueda_id... | ref...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
   mercadillo estimar <mercado> <precio> [--modalidad envio|recogida] [--format json|markdown]
   mercadillo descartar <url_o_id...> [--format json|markdown]
   mercadillo sesion [list|clear] [--format json|markdown]
@@ -103,16 +107,21 @@ Uso
 
 Filtros de búsqueda (preparar, buscar)
   --min N              Precio mínimo en euros (ayuda a evitar accesorios)
-  --max N              Precio máximo en euros
+  --max N              Precio máximo en euros: RECORTA la búsqueda (no verás nada más caro)
+  --presupuesto N      (buscar) Tu presupuesto: NO recorta la búsqueda ni la mediana; marca
+                       estado_presupuesto (dentro / fuera / por_confirmar) en cada anuncio
   --orden O            ${ORDENES.join(" | ")}
   --localidad X        Ciudad o provincia
   --excluir a,b        Palabras a excluir (separadas por comas o repitiendo la opción)
-  --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas)
+  --mercado m          ${MERCADOS.join(", ")} (repetible o separado por comas; alias: --mercados)
   --profundidad P      auto (por defecto: pagina mientras aparezcan anuncios relevantes y para sola) | maxima (agota todas las páginas y pasadas)
   --alt "consulta"     Consulta alternativa (traducción/sinónimo) para Vinted; repetible (máx. 4)
   --indice N           Líneas del índice compacto de TODO el lote en revision_agente (por defecto 1000 en JSON, 0 en markdown)
-  --criterios JSON     Reglas de relevancia explícitas (sustituyen al análisis automático), p. ej.
+  --criterios JSON     OPCIONAL. Reglas de relevancia explícitas (sustituyen al análisis automático), p. ej.
                        '{"modelos":["x100v"],"variantes_excluidas":["x100vi","x100f"]}'
+                       o "@criterios.json" (lee el archivo UTF-8; en PowerShell ponlo entre comillas
+                       o pasa solo la ruta criterios.json): sin pelearse con comillas escapadas.
+                       Sin --criterios se aplica el filtro automático (buscar, filtrar, analizar).
   --sin-navegador      No usa el navegador local del sistema (solo HTTP directo + SearXNG si existe)
   --modo-navegador M   ${MODOS_NAVEGADOR.join(" | ")} (por defecto: auto; env: MERCADILLO_NAVEGADOR_MODO)
   --format F           ${FORMATOS_SALIDA.join(" | ")} (por defecto: json)
@@ -125,6 +134,7 @@ Filtro de relevancia en 2 capas
   2. Revisión del agente: lee el índice del lote (refs b1.17) y los dudosos, y usa "filtrar --criterios",
      "--aceptar" / "--descartar" (acepta refs). "inspeccionar b1.17" abre la ficha de una ref;
      "inspeccionar-lote b1.1 b1.4 b2.3" abre hasta 10 finalistas (mercados en paralelo, en serie por mercado).
+     "comparar b1.40 b1.302" compara refs concretas con los datos de su ficha si ya se inspeccionó.
 
 Overrides de analizar (por defecto desactivados; la mediana limpia no cambia sin ellos)
   --incluir-subastas       Las subastas de eBay cuentan en mediana, orden y presupuesto (siguen con es_subasta: true)
@@ -176,21 +186,43 @@ function parsearMaxIndice(valor: string | undefined, formato: FormatoSalida): nu
   return formato === "json" ? MAX_INDICE_DEFECTO : 0;
 }
 
+/**
+ * `--criterios` admite JSON en línea o `@ruta/archivo.json` (UTF-8): en Windows
+ * PowerShell evita pelearse con las comillas escapadas del JSON.
+ */
 function parsearCriterios(valor: string | undefined): CriteriosRelevancia | undefined {
   if (valor === undefined) return undefined;
+  let texto = valor.trim();
+  // `@ruta.json` o, sin arroba, una ruta `.json` que existe (en PowerShell `@` sin
+  // comillas es splatting: mejor "@criterios.json" o directamente criterios.json).
+  const esRutaSinArroba =
+    !/^[{[]/.test(texto) && /\.json$/i.test(texto) && fs.existsSync(texto);
+  if (texto.startsWith("@") || esRutaSinArroba) {
+    const ruta = (esRutaSinArroba ? texto : texto.slice(1)).trim().replace(/^["']|["']$/g, "");
+    if (!ruta) throw new Error("--criterios @archivo.json: falta la ruta del archivo.");
+    try {
+      texto = fs.readFileSync(ruta, "utf8").replace(/^\uFEFF/, "").trim();
+    } catch {
+      throw new Error(`--criterios: no se pudo leer el archivo "${ruta}".`);
+    }
+  }
   let json: unknown;
   try {
-    json = JSON.parse(valor);
+    json = JSON.parse(texto);
   } catch {
     throw new Error(
-      `--criterios debe ser JSON válido, p. ej. '{"modelos":["x100v"],"variantes_excluidas":["x100vi"]}'.`,
+      `--criterios debe ser JSON válido o @archivo.json, p. ej. '{"modelos":["x100v"],"variantes_excluidas":["x100vi"]}'.`,
     );
   }
   return CriteriosRelevanciaSchema.parse(json);
 }
 
-function parsearMercados(valores: string[] | undefined): Mercado[] | undefined {
-  const lista = parsearLista(valores);
+/** `--mercado` y su alias `--mercados` (repetibles o separados por comas). */
+function parsearMercados(
+  valores: string[] | undefined,
+  alias?: string[] | undefined,
+): Mercado[] | undefined {
+  const lista = parsearLista([...(valores ?? []), ...(alias ?? [])]);
   if (!lista) return undefined;
   return lista.map((m) => MercadoSchema.parse(m.toLowerCase()));
 }
@@ -343,6 +375,7 @@ function parsearConsultaComun(
       localidad: { type: "string" },
       excluir: { type: "string", multiple: true },
       mercado: { type: "string", multiple: true },
+      mercados: { type: "string", multiple: true },
       format: { type: "string" },
       ...(extras.limite ? { limite: { type: "string" } } : {}),
       ...(extras.modalidad ? { modalidad: { type: "string" } } : {}),
@@ -355,7 +388,7 @@ function parsearConsultaComun(
             alt: { type: "string", multiple: true },
             criterios: { type: "string" },
             "max-resultados": { type: "string" },
-          indice: { type: "string" },
+            indice: { type: "string" },
           }
         : {}),
     },
@@ -369,16 +402,20 @@ function parsearConsultaComun(
   }
 
   const precioMin = parsearNumero(values.min as string | undefined, "min");
-  const precioMax =
-    parsearNumero(values.max as string | undefined, "max") ??
-    parsearNumero(values.presupuesto as string | undefined, "presupuesto");
+  // --max recorta la búsqueda; --presupuesto NO: solo marca estado_presupuesto en el
+  // análisis (igual que presupuesto_eur en MCP), sin truncar la muestra ni la mediana.
+  const precioMax = parsearNumero(values.max as string | undefined, "max");
+  const presupuesto = parsearNumero(values.presupuesto as string | undefined, "presupuesto");
   const modoNavegador = extras.modoNavegador
     ? parsearModoNavegador(values["modo-navegador"] as string | undefined)
     : undefined;
 
   const query: SearchQuery = {
     producto: positionals[0],
-    mercados: parsearMercados(values.mercado as string[] | undefined),
+    mercados: parsearMercados(
+      values.mercado as string[] | undefined,
+      values.mercados as string[] | undefined,
+    ),
     precio_min_eur: precioMin,
     precio_max_eur: precioMax,
     localidad: values.localidad as string | undefined,
@@ -411,6 +448,7 @@ function parsearConsultaComun(
 
   return {
     query,
+    presupuesto,
     formato: parsearFormato(values.format as string | undefined),
     modalidad: parsearModalidad(values.modalidad as string | undefined),
     sinRuido: Boolean(values["sin-ruido"]),
@@ -421,6 +459,45 @@ function parsearConsultaComun(
       parsearFormato(values.format as string | undefined),
     ),
   };
+}
+
+/**
+ * Anuncios a comparar desde la sesión: refs cortas (`b1.40`, enriquecidas con su
+ * ficha si ya se inspeccionó: envío, estado, garantía…) y/o lotes completos (`b1`).
+ */
+function resolverAnunciosComparar(posicionales: string[]): Listing[] {
+  const refs = posicionales.filter((p) => PATRON_REFERENCIA.test(p.trim()));
+  const ids = posicionales.filter((p) => !PATRON_REFERENCIA.test(p.trim()));
+  const anuncios: Listing[] = [];
+
+  if (refs.length > 0) {
+    const res = resolverReferencias(refs);
+    if (res.no_encontradas.length > 0) {
+      throw new Error(
+        `Las referencias ${res.no_encontradas.join(", ")} no están en la sesión (el lote caducó o no existe). Usa "mercadillo sesion" para ver los lotes activos.`,
+      );
+    }
+    for (const { anuncio } of res.anuncios) {
+      const ficha = leerCacheInspeccion(anuncio.url)?.anuncio;
+      anuncios.push(ficha ? completarFicha(ficha, anuncio) : anuncio);
+    }
+  }
+
+  if (ids.length > 0) {
+    const resLotes = obtenerLotes(ids);
+    if (resLotes.lotes.length === 0) {
+      throw new Error(`No se encontraron los lotes: ${resLotes.no_encontrados.join(", ")}.`);
+    }
+    anuncios.push(...resLotes.anuncios);
+  }
+
+  const vistos = new Set<string>();
+  return anuncios.filter((a) => {
+    const clave = `${a.mercado}:${a.id}`;
+    if (vistos.has(clave)) return false;
+    vistos.add(clave);
+    return true;
+  });
 }
 
 /** Devuelve los N mejores anuncios; el lote completo queda en sesión. */
@@ -466,17 +543,15 @@ async function ejecutar(argv: string[]): Promise<void> {
     }
 
     case "buscar": {
-      const { query, formato, modalidad, sinRuido, maxResultados, maxIndice } = parsearConsultaComun(
-        args,
-        {
+      const { query, presupuesto, formato, modalidad, sinRuido, maxResultados, maxIndice } =
+        parsearConsultaComun(args, {
           limite: true,
           modalidad: true,
           sinRuido: true,
           sinNavegador: true,
           modoNavegador: true,
           profundidad: true,
-        },
-      );
+        });
       const resultado = await buscarEnFuentes(query);
       const lote = guardarLote(resultado.anuncios, {
         producto: query.producto,
@@ -487,7 +562,7 @@ async function ejecutar(argv: string[]): Promise<void> {
         producto: query.producto,
         consultas: resultado.consultas,
         aceptados: obtenerAceptados(),
-        presupuesto_eur: query.precio_max_eur,
+        presupuesto_eur: presupuesto ?? query.precio_max_eur,
         excluir: query.excluir,
         excluir_ruido: sinRuido,
         modalidad,
@@ -628,6 +703,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           min: { type: "string" },
           max: { type: "string" },
           mercado: { type: "string", multiple: true },
+          mercados: { type: "string", multiple: true },
           "solo-precio": { type: "boolean" },
           "sin-ruido": { type: "boolean" },
           relevancia: { type: "string" },
@@ -658,7 +734,7 @@ async function ejecutar(argv: string[]): Promise<void> {
         busqueda_ids: positionals,
         incluir,
         excluir,
-        mercados: parsearMercados(values.mercado),
+        mercados: parsearMercados(values.mercado, values.mercados),
         precio_min_eur: parsearNumero(values.min, "min"),
         precio_max_eur: parsearNumero(values.max, "max"),
         solo_con_precio: Boolean(values["solo-precio"]),
@@ -849,7 +925,7 @@ async function ejecutar(argv: string[]): Promise<void> {
 
       if (positionals.length === 0) {
         throw new Error(
-          'Indica un archivo JSON, "-" para stdin o uno o más busqueda_id de la sesión.',
+          'Indica un archivo JSON, "-" para stdin, uno o más busqueda_id o refs de la sesión (b1.40 b1.302).',
         );
       }
 
@@ -866,13 +942,7 @@ async function ejecutar(argv: string[]): Promise<void> {
           throw new Error("El JSON debe ser un array o un objeto con { anuncios: [...] }.");
         }
       } else {
-        const resLotes = obtenerLotes(positionals);
-        if (resLotes.lotes.length === 0) {
-          throw new Error(
-            `No se encontraron los lotes: ${resLotes.no_encontrados.join(", ")}.`,
-          );
-        }
-        entradaBase = { anuncios: resLotes.anuncios };
+        entradaBase = { anuncios: resolverAnunciosComparar(positionals) };
       }
 
       if (!Array.isArray(entradaBase.anuncios) || entradaBase.anuncios.length === 0) {
