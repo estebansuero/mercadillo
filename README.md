@@ -26,13 +26,20 @@ Una vez conectado como MCP (o vía CLI), simplemente háblale normal:
 - *"Compara precios de Kindle Paperwhite 11ª gen sin fundas ni accesorios y dime si este anuncio de Wallapop es buen precio: `<url>`."*
 - *(Subes una foto de una chaqueta o cámara)* *"Identifica qué modelo es y búscamelo de segunda mano en buen estado."*
 
-Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, calcula la mediana real de mercado, detecta si el envío viene de fuera de la UE o Canarias, y puede **inspeccionar las fichas finalistas con sus fotos reales** para detectar desperfectos o falta de accesorios.
+Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, calcula la mediana real de mercado (sin subastas, reservados ni anuncios solo-recogida cuando pides envío), detecta si el envío viene de fuera de la UE o Canarias/Ceuta/Melilla por código postal, y puede **inspeccionar varios finalistas de golpe con sus fotos reales** para detectar desperfectos o falta de accesorios.
+
+### Novedades en `v0.4.0`
+
+- **Wallapop al doble de profundidad y con datos completos desde la búsqueda:** paginación real («Cargar más») + lectura pasiva del JSON que ya descarga el navegador para obtener **más del doble de anuncios** (`+113 %` medido en 8 categorías reales) con **ubicación `Ciudad (CP)`, fecha de publicación, descripción, garantías de tienda (`+g`) y origen Canarias/Ceuta/Melilla por CP** sin abrir ni una ficha.
+- **Inspección de finalistas 3× más rápida (`inspeccionar_lote`) y Chrome reutilizable:** mantiene un único navegador local en segundo plano por sesión y revisa finalistas de distintos mercados en paralelo (`14,8 s → 4,6 s` de media en 4 fichas reales, y `-20 %` en el flujo completo).
+- **Precios de mercado y presupuestos más precisos:** excluye automáticamente subastas de eBay, reservados y solo-recogida de la mediana de envío, aplica la tarifa oficial de **Milanuncios Express** (`7 % + 0,10 €`, mín. `1,70 €`, máx. `30 €`), avisa cuando `--max` trunca la muestra y ordena las tarjetas visuales por **coste efectivo**.
+- **Agentes más fluidos y con más libertad:** `criterios_relevancia` opcional, `--presupuesto` / `presupuesto_eur` sin recortar la búsqueda, overrides libres (`incluir_subastas`, `incluir_reservados`, `incluir_solo_recogida`), `--criterios @archivo.json` y `comparar` directo con refs (`b1.4 b1.9`) — reduciendo un **65 % las llamadas** en pruebas reales con agentes.
 
 ---
 
 ## Instalación / Installation
 
-**Requisitos:** [Node.js 22 o superior](https://nodejs.org/) y tener instalado **Chrome, Edge, Chromium o Brave** (Mercadillo reutiliza solo el ejecutable en un perfil temporal limpio que se borra al cerrar —sin cookies, extensiones ni cuentas abiertas— para no descargar un Chromium de 300 MB).
+**Requisitos:** [Node.js 22 o superior](https://nodejs.org/) y tener instalado **Chrome, Edge, Chromium o Brave** (Mercadillo reutiliza solo el ejecutable en un perfil aislado propio —sin tus cookies, extensiones ni cuentas abiertas; opcionalmente efímero con `MERCADILLO_BROWSER_PROFILE=efimero`— para no descargar un Chromium de 300 MB).
 
 ### Opción 1 — Que lo instale tu propio agente *(la más fácil)*
 
@@ -124,22 +131,22 @@ Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo
 
 | Plataforma | Cómo consulta | Qué destaca |
 | --- | --- | --- |
-| **Wallapop** | Navegador local (en segundo plano) | Mayor catálogo en España, precios negociables, fichas con fotos y valoración del vendedor. |
-| **Vinted** | Navegador local (`headless` silencioso) | Muy rápido y estable; soporta traducciones automáticas para buscar en toda Europa e incluye protección al comprador. |
-| **eBay España** | Navegador local (en segundo plano) | Hasta 240 resultados en 1 sola petición, con precio, estado y envío ya confirmados en la tarjeta. |
+| **Wallapop** | Navegador local (en segundo plano + JSON pasivo) | Mayor catálogo en España, paginación «Cargar más», ciudad/CP, fecha, garantías de tienda y reservado ya desde la búsqueda. |
+| **Vinted** | Navegador local (`headless` silencioso + JSON SSR) | Muy rápido y estable; soporta traducciones automáticas para buscar en toda Europa e incluye protección al comprador confirmada y estado conservado. |
+| **eBay España** | Navegador local (en segundo plano) | Hasta 240 resultados en 1 sola petición, detección de subastas, precio, estado y envío ya confirmados en la tarjeta. |
 | **Cash Converters** | HTTP directo (~0,5 s) | Electrónica, telefonía, consolas y hogar con **3 años de garantía** y envío gratis a partir de 50 €. |
-| **Milanuncios** | HTTP directo (~0,5 s) | Búsqueda por localidad, descripción y vendedor; ritmo conservador y caché local para evitar límites por IP. |
+| **Milanuncios** | HTTP directo (~0,5 s) | Búsqueda por localidad, descripción y vendedor; incluye tarifa oficial de **Milanuncios Express** (`7 % + 0,10 €`, mín. `1,70 €`, máx. `30 €`) y ritmo conservador. |
 
-> **Solo lectura, sin claves ni trucos anti-bot:** Mercadillo únicamente consulta páginas públicas con HTTP estándar (`fetch`) y el ejecutable del navegador en un perfil temporal aislado (en segundo plano, sin robar el foco ni acceder a tus sesiones). Ninguna herramienta inicia sesión, envía mensajes a vendedores ni realiza compras. Nunca resuelve ni esquiva CAPTCHAs; si una plataforma limita temporalmente tu IP, lo indica con honestidad, respeta un enfriamiento automático y ofrece respaldo con la caché local o consultas `site:`.
+> **Solo lectura, sin claves ni trucos anti-bot:** Mercadillo únicamente consulta páginas públicas con HTTP estándar (`fetch`) y el ejecutable del navegador en un perfil aislado propio (en segundo plano, sin robar el foco ni acceder a tus sesiones personales). Ninguna herramienta inicia sesión, envía mensajes a vendedores ni realiza compras. Nunca resuelve ni esquiva CAPTCHAs; si una plataforma limita temporalmente tu IP, lo indica con honestidad, respeta un enfriamiento automático y ofrece respaldo con la caché local o consultas `site:`.
 
 ---
 
 ## Cómo funciona por dentro
 
-1. **Búsqueda adaptativa:** recorre varias páginas y órdenes mientras sigan saliendo anuncios relevantes y se detiene sola cuando ya no aporta valor. Una búsqueda completa de los 5 mercados suele tardar **~6 segundos**.
-2. **Filtro en 2 capas:** primero descarta automáticamente accesorios, averiados y otros modelos/generaciones (`alta` / `dudosa` / `baja`), y deja los casos dudosos para que tu agente los confirme o descarte.
-3. **Comparativa y envío honesto en 2 pasos:** nunca se inventa los gastos de envío. Calcula las comisiones reales de cada plataforma en céntimos exactos y te avisa cuando el envío falta por confirmar en la ficha o si el vendedor está fuera de la UE / en Canarias.
-4. **Inspección con fotos reales y caché local:** `inspeccionar_anuncio` descarga las fotos del anuncio como `ImageContent` MCP para que el agente las vea. Además, las búsquedas se cachean 10 min en local (y la sesión 24 h en `~/.mercadillo/sesion.json`) para refinar filtros o recuperar fichas parciales en **0 ms y sin peticiones extra**.
+1. **Búsqueda adaptativa y JSON pasivo:** recorre varias páginas (incluyendo «Cargar más» en Wallapop) y órdenes mientras sigan saliendo anuncios relevantes, leyendo pasivamente los datos JSON que ya descarga el navegador (con respaldo automático sobre el DOM).
+2. **Filtro en 2 capas con libertad para el agente:** descarta accesorios/ruido multilingüe, subastas, reservados y otros modelos/generaciones (`alta` / `dudosa` / `baja`) con `criterios_relevancia` opcionales y overrides explícitos (`incluir_subastas`, `incluir_reservados`, `incluir_solo_recogida`).
+3. **Comparativa y envío honesto en 2 pasos:** nunca se inventa los gastos de envío ni marca «dentro de presupuesto» si falta confirmar el porte (`por_confirmar`). Calcula las comisiones reales de cada plataforma en céntimos exactos (incluido Milanuncios Express) y avisa de muestras truncadas o envíos fuera de la UE / Canarias, Ceuta y Melilla (también por código postal).
+4. **Navegador persistente, inspección en lote y caché local:** reutiliza una sola instancia de Chrome por sesión e inspecciona varios finalistas en paralelo entre mercados con `inspeccionar_lote` (descargando fotos reales como `ImageContent` MCP). Además, las búsquedas se cachean 10 min en local (y la sesión 24 h en `~/.mercadillo/sesion.json`) para refinar filtros o recuperar fichas parciales en **0 ms y sin peticiones extra**.
 
 ---
 
@@ -148,7 +155,7 @@ Compress-Archive -LiteralPath skills/mercadillo -DestinationPath dist/mercadillo
 El servidor MCP expone **10 herramientas** y **3 prompts listos para usar**:
 
 - **Herramientas:** `estado_fuentes`, `preparar_busqueda`, `buscar_anuncios`, `inspeccionar_anuncio`, `inspeccionar_lote`, `registrar_anuncios`, `filtrar_resultados`, `analizar_mercado`, `comparar_anuncios`, `mostrar_anuncios`.
-- **Tarjetas visuales (MCP Apps):** `mostrar_anuncios` enseña los anuncios recomendados como tarjetas con foto, precio, mercado y enlace, con filtro por mercado y orden por precio, en los clientes compatibles con MCP Apps (Claude, Claude Code…). En el resto devuelve la misma lista en texto con enlaces.
+- **Tarjetas visuales (MCP Apps):** `mostrar_anuncios` enseña los anuncios recomendados como tarjetas con foto, precio, mercado, etiqueta de subasta y enlace, con filtro por mercado y orden por **coste efectivo**, en los clientes compatibles con MCP Apps (Claude, Claude Code…). En el resto devuelve la misma lista en texto con enlaces.
 - **Prompts nativos:**
   - `buscar_y_comparar`: búsqueda completa, limpieza, comparativa de alternativas e inspección de finalistas.
   - `evaluar_anuncio`: inspecciona una URL concreta (con fotos) y la compara frente al precio real de mercado.
@@ -165,23 +172,25 @@ La CLI devuelve **JSON por defecto** (pensada para agentes y scripts). Añade `-
 # 1. Comprobar fuentes y navegador local
 mercadillo doctor --format markdown
 
-# 2. Buscar en los 5 mercados (guarda el lote b1 durante 24 h)
-mercadillo buscar "Kindle Paperwhite" --min 45 --max 130 --excluir funda,cargador --sin-ruido
+# 2. Buscar en los 5 mercados evaluando presupuesto sin recortar la mediana (guarda lote b1 durante 24 h)
+mercadillo buscar "Kindle Paperwhite" --min 45 --presupuesto 120 --excluir funda,cargador --sin-ruido
 
-# 3. Buscar con traducciones para Vinted (vendedores de toda Europa)
+# 3. Buscar con traducciones para Vinted o criterios desde archivo JSON
 mercadillo buscar "chaqueta polar Patagonia" --min 30 --max 200 --alt "veste polaire Patagonia" --alt "giacca pile Patagonia"
+mercadillo buscar "Sony WH-1000XM4" --presupuesto 140 --criterios "@criterios.json"
 
 # 4. Refinar el lote b1 al instante (0 ms, sin red)
 mercadillo filtrar b1 --incluir "11" --max 115 --sin-ruido --solo-ue --orden baratos
 
-# 5. Analizar mediana, P25 y posición de precio frente a precio nuevo
+# 5. Analizar mediana, P25 y posición de precio frente a precio nuevo (con overrides opcionales)
 mercadillo analizar b1 --presupuesto 120 --nuevo 169 --modalidad envio --sin-ruido
 
-# 6. Inspeccionar un finalista (validando fotos)
+# 6. Inspeccionar varios finalistas en paralelo (o una ficha suelta con fotos)
+mercadillo inspeccionar-lote b1.1 b1.4 b1.9
 mercadillo inspeccionar "https://es.wallapop.com/item/kindle-paperwhite-123456789" --imagenes --max-imagenes 3
 
-# 7. Comparar ofertas con comisiones y portes confirmados
-mercadillo comparar ofertas.json --modalidad envio
+# 7. Comparar ofertas directamente por refs de sesión (o archivo JSON) con costes confirmados
+mercadillo comparar b1.1 b1.4 b1.9 --presupuesto 120 --modalidad envio
 mercadillo estimar wallapop 101 --modalidad envio
 
 # 8. Preparar URLs y consultas site: sin hacer peticiones
@@ -198,6 +207,8 @@ mercadillo sesion clear
 | --- | --- |
 | `MERCADILLO_BROWSER_PATH` | Ruta manual a Chrome, Edge, Chromium o Brave si no se autodetecta. |
 | `MERCADILLO_NAVEGADOR_MODO` | Modo por defecto cuando es `auto`: `headless`, `minimizado` o `visible`. |
+| `MERCADILLO_BROWSER_IDLE_MS` | Tiempo en ms que el navegador local sigue abierto entre llamadas (por defecto `120000`, 2 min; `0` desactiva la reutilización). |
+| `MERCADILLO_BROWSER_PROFILE` | Ruta del perfil aislado de Mercadillo (por defecto `~/.mercadillo/browser-profile`; usa `efimero` para crear y borrar uno temporal en cada llamada). |
 | `SEARXNG_URL` | URL de una instancia propia gratuita de SearXNG como respaldo opcional. |
 | `MERCADILLO_CACHE_BUSQUEDA_TTL_MS` | Duración en ms de la caché local de búsquedas (por defecto `600000`, 10 min; `0` desactiva). |
 | `MERCADILLO_SESSION_FILE` | Ruta personalizada del archivo de sesión (por defecto `~/.mercadillo/sesion.json`). |

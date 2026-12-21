@@ -480,7 +480,7 @@ function prefiereMenosMovimiento(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
-const app = new App({ name: "Mercadillo", version: "0.3.0" }, {});
+const app = new App({ name: "Mercadillo", version: "0.4.0" }, {});
 const root = document.getElementById("app") as HTMLElement;
 
 const state: {
