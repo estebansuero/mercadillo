@@ -35,12 +35,31 @@ import {
   parsearHtmlMilanuncios,
 } from "../markets/parsers.js";
 import {
+  fusionarAnunciosJsonDom,
+  iniciarCapturaJsonPasiva,
+  type CapturaJsonPasiva,
+  type PaginaObservable,
+} from "./json-pasivo.js";
+import {
   claveEnfriamientoInspeccion,
   enfriamientoRestante,
   esperarTurno,
   POLITICA_RITMO,
   registrarBloqueo,
 } from "../markets/ritmo.js";
+
+export {
+  clasificarRespuestaBusqueda,
+  extraerItemsVintedDeHtml,
+  fusionarAnunciosJsonDom,
+  iniciarCapturaJsonPasiva,
+  mapearEstadoWallapop,
+  parsearRespuestaJsonVinted,
+  parsearRespuestaJsonWallapop,
+  type CapturaJsonPasiva,
+  type PaginaObservable,
+  type RespuestaObservada,
+} from "./json-pasivo.js";
 
 const TIMEOUT_NAVEGADOR_MS = 15_000;
 const ESPERA_RENDER_MS = 4_500;
@@ -94,6 +113,11 @@ export interface ResultadoBusquedaNavegador {
   pasadas_ejecutadas?: string[];
   /** Comprobaciones JS sin CAPTCHA que el navegador completó solo (antes contaban como bloqueo). */
   retos_superados?: number;
+  /**
+   * Lectura pasiva del JSON que el navegador ya recibió (Wallapop y Vinted): respuestas
+   * útiles leídas y anuncios distintos que traían. `0` = se usó solo el parser DOM.
+   */
+  json_pasivo?: { respuestas: number; anuncios: number };
 }
 
 export interface ResultadoInspeccionNavegador {
@@ -2027,10 +2051,13 @@ export async function buscarEnNavegadorMercado(
   const cargarPagina = async (
     page: Page,
     url: string,
+    captura: CapturaJsonPasiva | null,
   ): Promise<
     | { ok: true; anuncios: Listing[]; status: number | null; url: string }
     | { ok: false; bloqueado: boolean; error: string; status: number | null; url: string }
   > => {
+    // Lo capturado de la búsqueda anterior no se mezcla con esta (otra URL/consulta).
+    captura?.reiniciar();
     const nav = await navegarConEsperaDeReto(page, url);
     const status = nav.status;
     const tituloInicial = nav.titulo;
@@ -2085,12 +2112,27 @@ export async function buscarEnNavegadorMercado(
       };
     }
 
-    return { ok: true, anuncios: await extraerAnunciosActuales(page), status, url: page.url() };
+    return {
+      ok: true,
+      anuncios: await extraerAnunciosActuales(page, captura),
+      status,
+      url: page.url(),
+    };
   };
 
-  /** Parsea las tarjetas presentes ahora mismo en la pestaña (Vinted, Wallapop, eBay). */
-  const extraerAnunciosActuales = async (page: Page): Promise<Listing[]> => {
-    const tarjetas = await extraerTarjetasEnPagina(page, mercado);
+  /**
+   * Anuncios presentes ahora mismo en la pestaña (Vinted, Wallapop, eBay): las tarjetas
+   * del DOM y, en Wallapop y Vinted, el JSON que el navegador ya recibió (fuente
+   * principal; el DOM rellena huecos y es el respaldo si no llegó JSON).
+   */
+  const extraerAnunciosActuales = async (
+    page: Page,
+    captura: CapturaJsonPasiva | null,
+  ): Promise<Listing[]> => {
+    const tarjetas = await extraerTarjetasEnPagina(page, mercado).catch((err: unknown) => {
+      if (captura?.anuncios().length) return [] as RawCardDOM[];
+      throw err;
+    });
     const anuncios: Listing[] = [];
     const vistos = new Set<string>();
     for (const tarjeta of tarjetas) {
@@ -2104,7 +2146,10 @@ export async function buscarEnNavegadorMercado(
       vistos.add(parsed.id);
       anuncios.push(parsed);
     }
-    return anuncios;
+    if (!captura) return anuncios;
+    // Respuestas ya recibidas cuyo cuerpo aún se está leyendo: espera acotada.
+    await captura.esperar();
+    return fusionarAnunciosJsonDom(captura.anuncios(), anuncios);
   };
 
   const ejecutar = async (browser: Browser): Promise<ResultadoBusquedaNavegador> => {
@@ -2112,6 +2157,12 @@ export async function buscarEnNavegadorMercado(
     const page = await prepararPagina(browser, true, {
       fueraDePantalla: clicsCargarMasWallapop(mercado, { etiqueta: "principal" }, control) > 0,
     });
+    // Escucha pasiva: solo lee lo que Chrome ya descarga (ninguna petición extra).
+    const captura = iniciarCapturaJsonPasiva(page as unknown as PaginaObservable, mercado);
+    const metricaJson = () =>
+      captura
+        ? { json_pasivo: { respuestas: captura.respuestasLeidas(), anuncios: captura.anunciosLeidos() } }
+        : {};
     const dedup = new Map<string, Listing>();
     let peticiones = 0;
     let algunaOk = false;
@@ -2154,7 +2205,7 @@ export async function buscarEnNavegadorMercado(
           peticiones += 1;
           let res: Awaited<ReturnType<typeof cargarPagina>>;
           try {
-            res = await cargarPagina(page, url);
+            res = await cargarPagina(page, url, captura);
           } catch (err) {
             res = {
               ok: false,
@@ -2204,7 +2255,7 @@ export async function buscarEnNavegadorMercado(
             // Deja que se hidraten precios e insignias de envío de las tarjetas nuevas.
             await new Promise((r) => setTimeout(r, 700));
             const nuevosMas: Listing[] = [];
-            for (const a of await extraerAnunciosActuales(page)) {
+            for (const a of await extraerAnunciosActuales(page, captura)) {
               if (aportados >= tarea.limite) break;
               if (dedup.has(a.id)) continue;
               dedup.set(a.id, a);
@@ -2232,6 +2283,7 @@ export async function buscarEnNavegadorMercado(
           peticiones,
           pasadas_ejecutadas: ejecutadas,
           retos_superados: retosSuperados,
+          ...metricaJson(),
         };
       }
 
@@ -2249,6 +2301,7 @@ export async function buscarEnNavegadorMercado(
         peticiones,
         pasadas_ejecutadas: ejecutadas,
         retos_superados: retosSuperados,
+        ...metricaJson(),
       };
     } catch (err) {
       return {
@@ -2266,6 +2319,7 @@ export async function buscarEnNavegadorMercado(
         peticiones,
       };
     } finally {
+      captura?.detener();
       await page.close().catch(() => {});
     }
   };

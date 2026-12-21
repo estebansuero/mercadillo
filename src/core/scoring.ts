@@ -561,7 +561,13 @@ export function deducirOrigen(
   const ubic = anuncio.ubicacion ? normalizarTexto(anuncio.ubicacion) : "";
   const contiene = (lista: string[]) =>
     lista.some((z) => contieneTermino(ubic, z));
-  // Wallapop no da ubicación en las tarjetas; si el título nombra Canarias solo se
+  // Código postal español entre paréntesis («Adeje (38670)», formato de Wallapop desde
+  // la búsqueda): 35/38 son Canarias y 51/52 Ceuta y Melilla, aunque la ciudad no esté
+  // en las listas de zonas.
+  const cp = anuncio.ubicacion?.match(/\((\d{5})\)\s*$/)?.[1] ?? "";
+  const cpCanarias = /^(?:35|38)/.test(cp);
+  const cpFueraIva = /^(?:51|52)/.test(cp);
+  // Si el anuncio de Wallapop no trae ubicación y el título nombra Canarias, solo se
   // avisa de lo que dice («envío a Canarias» no es lo mismo que «desde Canarias»).
   const tituloNorm =
     anuncio.mercado === "wallapop" && anuncio.titulo ? normalizarTexto(anuncio.titulo) : "";
@@ -571,14 +577,14 @@ export function deducirOrigen(
       )
     : undefined;
 
-  if (ubic && contiene(ZONAS_CANARIAS)) {
+  if (cpCanarias || (ubic && contiene(ZONAS_CANARIAS))) {
     return {
       origen: "es_canarias",
       alerta:
         "Envío desde Canarias: fuera del territorio IVA UE; a península puede requerir DUA/aduana y más días.",
     };
   }
-  if (ubic && contiene(ZONAS_FUERA_IVA)) {
+  if (cpFueraIva || (ubic && contiene(ZONAS_FUERA_IVA))) {
     return {
       origen: "es_canarias",
       alerta: "Envío desde Ceuta/Melilla: fuera del territorio IVA UE; puede requerir despacho aduanero.",

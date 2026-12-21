@@ -406,10 +406,10 @@ function dentroDelRango(anuncio: Listing, query: SearchQueryParsed): boolean {
 
 function coincideExclusion(anuncio: Listing, exclusionesNorm: string[]): boolean {
   if (exclusionesNorm.length === 0) return false;
-  const texto = normalizarTexto(
-    `${anuncio.titulo} ${anuncio.descripcion ?? ""}`,
-  );
-  return exclusionesNorm.some((term) => texto.includes(term));
+  // Las exclusiones de búsqueda filtran sobre el título para no descartar
+  // productos completos cuya descripción dice «incluye funda y cargador original».
+  const titulo = normalizarTexto(anuncio.titulo);
+  return exclusionesNorm.some((term) => titulo.includes(term));
 }
 
 /**
