@@ -302,6 +302,32 @@ export interface AnalizarMercadoOpciones {
    * una parte del mercado y se avisa en `estadisticas.aviso_muestra_truncada`.
    */
   rango_busqueda?: RangoBusqueda | null;
+  /**
+   * Override del agente (por defecto `false`): las subastas de eBay cuentan como
+   * comprables en la mediana, el orden y el presupuesto. Siguen con `es_subasta: true`
+   * (el precio es la puja actual y puede subir hasta el cierre).
+   */
+  incluir_subastas?: boolean;
+  /**
+   * Override del agente (por defecto `false`): los reservados cuentan como comprables
+   * en la mediana, el orden y el presupuesto. Siguen con `reservado: true`.
+   */
+  incluir_reservados?: boolean;
+  /**
+   * Override del agente (por defecto `false`), solo con modalidad `envio`: los de
+   * «solo venta en persona» cuentan como comprables en la mediana, el orden y el
+   * presupuesto. Siguen con `envio_disponible: false`.
+   */
+  incluir_solo_recogida?: boolean;
+}
+
+/** Overrides que el agente activó en el análisis y cuántos anuncios entraron por cada uno. */
+export interface InclusionesAgente {
+  incluir_subastas: boolean;
+  incluir_reservados: boolean;
+  incluir_solo_recogida: boolean;
+  /** Anuncios relevantes con precio que entraron en la mediana gracias a cada override. */
+  incluidos: { reservados: number; subastas: number; solo_recogida: number };
 }
 
 export interface RangoBusqueda {
@@ -406,6 +432,8 @@ export interface AnalisisMercado {
   muestra_no_relevantes: ResumenRevision[];
   /** Comparativa por plataforma (anuncios relevantes; sin los posibles accesorios si `excluir_ruido`). */
   resumen_por_mercado: ResumenMercado[];
+  /** Solo si el agente activó algún override (`incluir_subastas`, `incluir_reservados`, `incluir_solo_recogida`). */
+  inclusiones_agente?: InclusionesAgente;
 }
 
 export interface ResumenMercado {
@@ -587,11 +615,30 @@ export function evaluarAnuncio(
 
 type MotivoNoComprable = "reservado" | "subasta" | "solo_recogida";
 
-/** Por qué un anuncio no se puede comprar ya a su precio en la modalidad pedida (o null). */
-function motivoNoComprable(anuncio: Listing, modalidad: ModalidadCompra): MotivoNoComprable | null {
-  if (anuncio.reservado === true) return "reservado";
-  if (esSubasta(anuncio)) return "subasta";
-  if (modalidad === "envio" && anuncio.envio_disponible === false) return "solo_recogida";
+type OverridesComprable = Pick<
+  AnalizarMercadoOpciones,
+  "incluir_subastas" | "incluir_reservados" | "incluir_solo_recogida"
+>;
+
+/**
+ * Por qué un anuncio no se puede comprar ya a su precio en la modalidad pedida (o null).
+ * Los overrides del agente anulan cada motivo por separado: un anuncio solo vuelve a
+ * ser elegible si todos sus motivos están anulados.
+ */
+function motivoNoComprable(
+  anuncio: Listing,
+  modalidad: ModalidadCompra,
+  overrides: OverridesComprable = {},
+): MotivoNoComprable | null {
+  if (anuncio.reservado === true && !overrides.incluir_reservados) return "reservado";
+  if (esSubasta(anuncio) && !overrides.incluir_subastas) return "subasta";
+  if (
+    modalidad === "envio" &&
+    anuncio.envio_disponible === false &&
+    !overrides.incluir_solo_recogida
+  ) {
+    return "solo_recogida";
+  }
   return null;
 }
 
@@ -673,6 +720,13 @@ export function analizarMercado(
   const precioNuevoCents =
     opts.precio_nuevo_eur !== undefined ? aCentimos(opts.precio_nuevo_eur) : null;
   const consultas = consultasEfectivas(opts);
+  const overrides: OverridesComprable = {
+    incluir_subastas: opts.incluir_subastas === true,
+    incluir_reservados: opts.incluir_reservados === true,
+    incluir_solo_recogida: opts.incluir_solo_recogida === true,
+  };
+  const hayOverrides =
+    overrides.incluir_subastas || overrides.incluir_reservados || overrides.incluir_solo_recogida;
 
   const evaluados = listings.map((anuncio) => {
     const ev = evaluarAnuncio(anuncio, opts);
@@ -695,14 +749,22 @@ export function analizarMercado(
   // accesorio «Cuerpo Sony A7 III» o «Switch OLED + estuche + juegos»).
   // Tampoco cuentan los precios que no se pueden pagar ahora: reservados, subastas
   // (puja actual, sube hasta el cierre) y, comprando con envío, los de solo en mano.
+  // El agente puede pedir que entren (overrides); se cuentan aparte para transparencia.
   const excluidosMediana = { reservados: 0, subastas: 0, solo_recogida: 0 };
+  const incluidosOverride = { reservados: 0, subastas: 0, solo_recogida: 0 };
   const candidatosBase = evaluados.filter((e) => {
     if (excluirRuido && e.ruido.es_ruido) return false;
     if (e.anuncio.precio_eur === null || e.relevancia === "baja") return false;
-    const motivo = motivoNoComprable(e.anuncio, modalidad);
+    const motivo = motivoNoComprable(e.anuncio, modalidad, overrides);
     if (motivo === "reservado") excluidosMediana.reservados += 1;
     else if (motivo === "subasta") excluidosMediana.subastas += 1;
     else if (motivo === "solo_recogida") excluidosMediana.solo_recogida += 1;
+    if (motivo === null && hayOverrides) {
+      const motivoSinOverride = motivoNoComprable(e.anuncio, modalidad);
+      if (motivoSinOverride === "reservado") incluidosOverride.reservados += 1;
+      else if (motivoSinOverride === "subasta") incluidosOverride.subastas += 1;
+      else if (motivoSinOverride === "solo_recogida") incluidosOverride.solo_recogida += 1;
+    }
     return motivo === null;
   });
   const soloAlta = candidatosBase.filter((e) => e.relevancia === "alta");
@@ -826,7 +888,23 @@ export function analizarMercado(
         : "",
     ].filter(Boolean);
     avisos.push(
-      `Fuera de la mediana por no poder comprarse a ese precio${modalidad === "envio" ? " con envío" : ""}: ${partes.join(", ")}. Siguen en la lista, detrás de los comprables.`,
+      `Fuera de la mediana por no poder comprarse a ese precio${modalidad === "envio" ? " con envío" : ""}: ${partes.join(", ")}. Siguen en la lista, detrás de los comprables (si quieres contarlos, \`analizar_mercado\` admite \`incluir_reservados\`, \`incluir_subastas\` e \`incluir_solo_recogida\`).`,
+    );
+  }
+  const totalIncluidos =
+    incluidosOverride.reservados + incluidosOverride.subastas + incluidosOverride.solo_recogida;
+  if (totalIncluidos > 0) {
+    const partes = [
+      incluidosOverride.reservados > 0 ? `${incluidosOverride.reservados} reservado(s)` : "",
+      incluidosOverride.subastas > 0
+        ? `${incluidosOverride.subastas} subasta(s) (puja actual: el precio final puede subir)`
+        : "",
+      incluidosOverride.solo_recogida > 0
+        ? `${incluidosOverride.solo_recogida} de solo venta en persona (sin envío)`
+        : "",
+    ].filter(Boolean);
+    avisos.push(
+      `Incluidos en la mediana, el orden y el presupuesto porque lo pediste: ${partes.join(", ")}. Siguen marcados (\`reservado\`, \`es_subasta\`, \`envio_disponible: false\`).`,
     );
   }
   const truncado = describirTruncado(opts.rango_busqueda, medianaGlobal);
@@ -874,7 +952,7 @@ export function analizarMercado(
       : medianaGlobal;
     const subasta = esSubasta(anuncio);
     const posicion =
-      e.relevancia === "baja" || subasta
+      e.relevancia === "baja" || (subasta && !overrides.incluir_subastas)
         ? { desviacion_pct: null, percentil_precio: null }
         : posicionPrecio(
             anuncio.precio_eur,
@@ -890,7 +968,7 @@ export function analizarMercado(
       coste.coste_articulo_mas_comision_eur ??
       anuncio.precio_eur;
 
-    const disponible = motivoNoComprable(anuncio, modalidad) === null;
+    const disponible = motivoNoComprable(anuncio, modalidad, overrides) === null;
     const presupuesto = evaluarPresupuesto(presupuestoCents, disponible, coste, anuncio.precio_eur);
 
     const ahorroVsNuevo =
@@ -991,7 +1069,79 @@ export function analizarMercado(
     anuncios: resultados,
     muestra_no_relevantes: muestraNoRelevantes,
     resumen_por_mercado: resumirPorMercado(resultados),
+    ...(hayOverrides
+      ? {
+          inclusiones_agente: {
+            incluir_subastas: overrides.incluir_subastas === true,
+            incluir_reservados: overrides.incluir_reservados === true,
+            incluir_solo_recogida: overrides.incluir_solo_recogida === true,
+            incluidos: incluidosOverride,
+          },
+        }
+      : {}),
   };
+}
+
+/** Candidato compacto para resolver en 2-3 llamadas (buscar → inspeccionar → mostrar). */
+export interface CandidatoDestacado {
+  /** Referencia corta del índice (`b1.4`) o `mercado:id` si no está en un lote. */
+  ref: string;
+  mercado: Listing["mercado"];
+  titulo: string;
+  url: string;
+  /** Precio limpio del artículo (sin comisiones ni envío). */
+  precio_eur: number | null;
+  /** Comisión orientativa de plataforma, aparte del precio. */
+  sobrecoste_plataforma_estimado_eur: number | null;
+  coste_articulo_mas_comision_eur: number | null;
+  envio_confirmado_eur: number | null;
+  coste_estimado_eur: number | null;
+  desviacion_pct: number | null;
+  percentil_precio: number | null;
+  relevancia: NivelRelevancia;
+  estado_presupuesto: EstadoPresupuesto | null;
+  reservado: boolean | null;
+  es_subasta: boolean;
+  envio_disponible: boolean | null;
+  posible_ruido: boolean;
+  alerta_origen: string | null;
+}
+
+/**
+ * Los mejores anuncios ya ordenados por el análisis (relevantes y comprables en la
+ * modalidad, o elegibles por override) con su ref, listos para `inspeccionar_lote`.
+ */
+export function seleccionarMejoresCandidatos(
+  analisis: AnalisisMercado,
+  refDe: (anuncio: Listing) => string,
+  max = 8,
+): CandidatoDestacado[] {
+  if (max <= 0) return [];
+  return analisis.anuncios
+    .filter(
+      (a) => a.relevancia !== "baja" && a.disponible_para_modalidad && a.precio_eur !== null,
+    )
+    .slice(0, max)
+    .map((a) => ({
+      ref: refDe(a),
+      mercado: a.mercado,
+      titulo: a.titulo,
+      url: a.url,
+      precio_eur: a.precio_eur,
+      sobrecoste_plataforma_estimado_eur: a.sobrecoste_plataforma_estimado_eur,
+      coste_articulo_mas_comision_eur: a.coste_articulo_mas_comision_eur,
+      envio_confirmado_eur: a.envio_confirmado_eur,
+      coste_estimado_eur: a.coste_estimado_eur,
+      desviacion_pct: a.desviacion_pct,
+      percentil_precio: a.percentil_precio,
+      relevancia: a.relevancia,
+      estado_presupuesto: a.estado_presupuesto,
+      reservado: a.reservado,
+      es_subasta: a.es_subasta,
+      envio_disponible: a.envio_disponible,
+      posible_ruido: a.posible_ruido,
+      alerta_origen: a.alerta_origen,
+    }));
 }
 
 function resumirPorMercado(anuncios: AnuncioAnalizado[]): ResumenMercado[] {

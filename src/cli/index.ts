@@ -7,6 +7,8 @@ import {
   aceptarAnuncios,
   analizarMercado,
   construirRevisionAgente,
+  referenciasDeLotes,
+  seleccionarMejoresCandidatos,
   consultasDeLotes,
   construirIndiceParaLotes,
   CriteriosRelevanciaSchema,
@@ -91,7 +93,7 @@ Uso
   mercadillo inspeccionar <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo inspeccionar-lote <url|ref> [url|ref...] [--imagenes] [--max-imagenes N] [--timeout MS] [--sin-navegador] [--modo-navegador auto|headless|minimizado|visible] [--format json|markdown]
   mercadillo filtrar [busqueda_id...] [--incluir a,b] [--excluir a,b] [--min N] [--max N] [--mercado m] [--solo-precio] [--sin-ruido] [--relevancia alta|dudosa|baja] [--criterios JSON] [--aceptar id,...] [--descartar id,...] [--solo-ue] [--orden baratos|recientes|relevancia] [--max-resultados N] [--modalidad envio|recogida] [--format json|markdown]
-  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--max-resultados N] [--format json|markdown]
+  mercadillo analizar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-ruido] [--excluir a,b] [--aceptar id,...] [--producto X] [--criterios JSON] [--incluir-subastas] [--incluir-reservados] [--incluir-solo-recogida] [--max-resultados N] [--format json|markdown]
   mercadillo comparar <archivo.json | - | busqueda_id...> [--presupuesto N] [--nuevo N] [--modalidad envio|recogida] [--sin-estimacion] [--format json|markdown]
   mercadillo estimar <mercado> <precio> [--modalidad envio|recogida] [--format json|markdown]
   mercadillo descartar <url_o_id...> [--format json|markdown]
@@ -123,6 +125,11 @@ Filtro de relevancia en 2 capas
   2. Revisión del agente: lee el índice del lote (refs b1.17) y los dudosos, y usa "filtrar --criterios",
      "--aceptar" / "--descartar" (acepta refs). "inspeccionar b1.17" abre la ficha de una ref;
      "inspeccionar-lote b1.1 b1.4 b2.3" abre hasta 10 finalistas (mercados en paralelo, en serie por mercado).
+
+Overrides de analizar (por defecto desactivados; la mediana limpia no cambia sin ellos)
+  --incluir-subastas       Las subastas de eBay cuentan en mediana, orden y presupuesto (siguen con es_subasta: true)
+  --incluir-reservados     Los reservados cuentan en mediana, orden y presupuesto (siguen con reservado: true)
+  --incluir-solo-recogida  Con envío, los de solo venta en persona cuentan (siguen con envio_disponible: false)
 
 Arquitectura (5 de 5 mercados en vivo sin API keys)
   - HTTP directo gratuito: Milanuncios y Cash Converters.
@@ -501,6 +508,10 @@ async function ejecutar(argv: string[]): Promise<void> {
         maxIndice,
       );
       const revision = construirRevisionAgente(analisisCompleto, 30, indice);
+      const refsLote = referenciasDeLotes([lote]);
+      const mejoresCandidatos = seleccionarMejoresCandidatos(analisisCompleto, (a) =>
+        refsLote.get(`${a.mercado}:${a.id}`) ?? `${a.mercado}:${a.id}`,
+      );
       const analisis = recortar(analisisCompleto, maxResultados);
       console.log(
         formatearBusqueda(
@@ -514,6 +525,7 @@ async function ejecutar(argv: string[]): Promise<void> {
             mercados_sin_acceso_directo: resultado.mercados_sin_acceso_directo,
             analisis,
             revision,
+            mejores_candidatos: mejoresCandidatos,
             profundidad: resultado.profundidad,
             duracion_ms: resultado.duracion_ms,
             total_lote: resultado.anuncios.length,
@@ -726,6 +738,9 @@ async function ejecutar(argv: string[]): Promise<void> {
           indice: { type: "string" },
           producto: { type: "string" },
           criterios: { type: "string" },
+          "incluir-subastas": { type: "boolean" },
+          "incluir-reservados": { type: "boolean" },
+          "incluir-solo-recogida": { type: "boolean" },
           format: { type: "string" },
         },
         allowPositionals: true,
@@ -788,6 +803,9 @@ async function ejecutar(argv: string[]): Promise<void> {
         excluir_ruido: Boolean(values["sin-ruido"]),
         excluir: parsearLista(values.excluir),
         rango_busqueda: lotesUsados.length > 0 ? rangoBusquedaDeLotes(lotesUsados) : null,
+        incluir_subastas: Boolean(values["incluir-subastas"]),
+        incluir_reservados: Boolean(values["incluir-reservados"]),
+        incluir_solo_recogida: Boolean(values["incluir-solo-recogida"]),
       });
       const indice = construirIndiceParaLotes(
         anuncios,

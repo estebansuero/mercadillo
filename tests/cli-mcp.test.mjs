@@ -164,6 +164,64 @@ describe("CLI v2 agent-first commands & pipes", () => {
     assert.equal(fs.existsSync(sessionFile), false);
   });
 
+  it("analizar acepta --incluir-subastas, --incluir-reservados y --incluir-solo-recogida (defaults intactos)", () => {
+    const env = { MERCADILLO_SESSION_FILE: sessionFile };
+    const titulo = "Kindle Paperwhite 11gen 16GB";
+    const inputJson = JSON.stringify({
+      producto: "Kindle Paperwhite",
+      anuncios: [
+        { url: "https://es.wallapop.com/item/kindle-a-7000001", titulo, precio_eur: 90 },
+        { url: "https://es.wallapop.com/item/kindle-b-7000002", titulo, precio_eur: 100 },
+        { url: "https://es.wallapop.com/item/kindle-c-7000003", titulo, precio_eur: 110 },
+        { url: "https://es.wallapop.com/item/kindle-d-7000004", titulo, precio_eur: 120 },
+        { url: "https://es.wallapop.com/item/kindle-e-7000005", titulo, precio_eur: 130 },
+        { url: "https://es.wallapop.com/item/kindle-res-7000006", titulo, precio_eur: 40, reservado: true },
+        { url: "https://www.ebay.es/itm/700000700007", titulo, precio_eur: 20, envio_eur: 0, es_subasta: true },
+        { url: "https://es.wallapop.com/item/kindle-mano-7000008", titulo, precio_eur: 30, envio_disponible: false },
+      ],
+    });
+
+    const base = runCli(["analizar", "-", "--presupuesto", "150"], { env, input: inputJson });
+    assert.equal(base.status, 0, base.stderr);
+    const b = JSON.parse(base.stdout);
+    assert.equal(b.estadisticas.muestra_valida, 5);
+    assert.equal(b.estadisticas.mediana_eur, 110);
+    assert.deepEqual(b.estadisticas.excluidos_mediana, { reservados: 1, subastas: 1, solo_recogida: 1 });
+    assert.equal(b.inclusiones_agente, undefined);
+    assert.equal(b.anuncios.length, 8, "todo sigue visible");
+
+    const todo = runCli(
+      [
+        "analizar",
+        "-",
+        "--presupuesto",
+        "150",
+        "--incluir-subastas",
+        "--incluir-reservados",
+        "--incluir-solo-recogida",
+      ],
+      { env, input: inputJson },
+    );
+    assert.equal(todo.status, 0, todo.stderr);
+    const t = JSON.parse(todo.stdout);
+    assert.equal(t.estadisticas.muestra_valida, 8);
+    assert.equal(t.estadisticas.mediana_eur, 95);
+    assert.deepEqual(t.estadisticas.excluidos_mediana, { reservados: 0, subastas: 0, solo_recogida: 0 });
+    assert.deepEqual(t.inclusiones_agente.incluidos, { reservados: 1, subastas: 1, solo_recogida: 1 });
+    const sub = t.anuncios.find((a) => a.mercado === "ebay");
+    assert.equal(sub.es_subasta, true);
+    assert.equal(sub.estado_presupuesto, "dentro");
+    assert.equal(t.anuncios.find((a) => a.reservado === true).disponible_para_modalidad, true);
+    assert.equal(t.anuncios.find((a) => a.envio_disponible === false).disponible_para_modalidad, true);
+
+    const solo = runCli(["analizar", "-", "--incluir-subastas", "--format", "markdown"], {
+      env,
+      input: inputJson,
+    });
+    assert.equal(solo.status, 0, solo.stderr);
+    assert.match(solo.stdout, /Incluidos por petición: subastas/);
+  });
+
   it("inspecciona varios finalistas con inspeccionar-lote e inspeccionar <ref1> <ref2> (dedup, caché y sin navegador)", () => {
     const env = { MERCADILLO_SESSION_FILE: sessionFile };
     const urlMa = "https://www.milanuncios.com/consolas/switch-oled-500001.htm";
@@ -333,10 +391,18 @@ describe("MCP v2 stdio JSON-RPC handshake (10 tools & 3 prompts)", () => {
       const buscarTool = toolsList.result.tools.find((t) => t.name === "buscar_anuncios");
       const inspTool = toolsList.result.tools.find((t) => t.name === "inspeccionar_anuncio");
       assert.ok(buscarTool.inputSchema.properties.modo_navegador);
+      assert.ok(buscarTool.inputSchema.properties.criterios_relevancia);
       assert.ok(
-        buscarTool.inputSchema.required.includes("criterios_relevancia"),
-        "el agente debe pensar qué es el producto antes de buscar",
+        !(buscarTool.inputSchema.required ?? []).includes("criterios_relevancia"),
+        "criterios_relevancia es opcional: sin ellos se usa el filtro automático",
       );
+      assert.ok(buscarTool.inputSchema.properties.presupuesto_eur);
+      assert.ok(buscarTool.inputSchema.properties.max_candidatos);
+      const analizarTool = toolsList.result.tools.find((t) => t.name === "analizar_mercado");
+      for (const prop of ["incluir_subastas", "incluir_reservados", "incluir_solo_recogida"]) {
+        assert.equal(analizarTool.inputSchema.properties[prop].type, "boolean", prop);
+        assert.equal(analizarTool.inputSchema.properties[prop].default, false, prop);
+      }
       assert.ok(inspTool.inputSchema.properties.modo_navegador);
       const loteTool = toolsList.result.tools.find((t) => t.name === "inspeccionar_lote");
       assert.ok(loteTool.inputSchema.required.includes("objetivos"));
@@ -620,6 +686,240 @@ describe("MCP v2 stdio JSON-RPC handshake (10 tools & 3 prompts)", () => {
     } finally {
       child.stdin.end();
       child.kill();
+    }
+  });
+});
+
+/** Arranca `mercadillo mcp` y devuelve un cliente JSON-RPC mínimo. */
+async function abrirClienteMcp(env) {
+  const child = spawn(process.execPath, [CLI_PATH, "mcp"], {
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderrBuf = "";
+  child.stderr.on("data", (c) => {
+    stderrBuf += c.toString("utf8");
+  });
+  let stdoutBuf = "";
+  const pending = new Map();
+  child.stdout.on("data", (chunk) => {
+    stdoutBuf += chunk.toString("utf8");
+    let nl;
+    while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
+      const line = stdoutBuf.slice(0, nl).trim();
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const resolve = pending.get(msg.id);
+        pending.delete(msg.id);
+        resolve(msg);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params) => {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Timeout esperando respuesta MCP para ${method} (id=${id})`));
+      }, 15_000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  };
+  const init = await rpc("initialize", {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "verifier-flujo-rapido", version: "1.0.0" },
+  });
+  assert.equal(init.error, undefined);
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n");
+  const llamar = (name, args) => rpc("tools/call", { name, arguments: args });
+  return {
+    llamar,
+    stderr: () => stderrBuf,
+    cerrar: () => {
+      child.stdin.end();
+      child.kill();
+    },
+  };
+}
+
+function anuncioMilanuncios(id, titulo, precio, extra = {}) {
+  return {
+    mercado: "milanuncios",
+    id: String(id),
+    url: `https://www.milanuncios.com/ebooks/kindle-paperwhite-${id}.htm`,
+    titulo,
+    precio_eur: precio,
+    envio_eur: null,
+    comisiones_eur: null,
+    envio_disponible: true,
+    estado: null,
+    ubicacion: "Madrid",
+    fecha_publicacion: null,
+    vendedor: null,
+    descripcion: null,
+    imagen_url: null,
+    imagenes: [],
+    reservado: false,
+    vendedor_valoracion: null,
+    vendedor_opiniones: null,
+    garantia: null,
+    fuente_datos: "directo",
+    ...extra,
+  };
+}
+
+describe("MCP: flujo flexible de 2-3 llamadas (sin criterios_relevancia, con presupuesto y overrides)", () => {
+  let tmpDir;
+  let sessionFile;
+  let previo;
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mercadillo-flujo-test-"));
+    sessionFile = path.join(tmpDir, "sesion.json");
+    previo = process.env.MERCADILLO_SESSION_FILE;
+    // La caché de búsquedas vive junto al archivo de sesión: la sembramos para que
+    // buscar_anuncios responda sin red (0 peticiones), como tras una búsqueda reciente.
+    process.env.MERCADILLO_SESSION_FILE = sessionFile;
+    const { SearchQuerySchema } = await import("../dist/core/index.js");
+    const { guardarCacheBusqueda } = await import("../dist/markets/index.js");
+    const titulo = "Kindle Paperwhite 11 gen 16GB";
+    guardarCacheBusqueda(
+      "milanuncios",
+      SearchQuerySchema.parse({ producto: "Kindle Paperwhite", mercados: ["milanuncios"] }),
+      {
+        fuente_datos: "directo",
+        soportaLocalidad: true,
+        limite: 150,
+        pasadas_ejecutadas: ["principal"],
+        anuncios: [
+          anuncioMilanuncios(600001, titulo, 80),
+          anuncioMilanuncios(600002, titulo, 90),
+          anuncioMilanuncios(600003, titulo, 100),
+          anuncioMilanuncios(600004, titulo, 110),
+          anuncioMilanuncios(600005, titulo, 120),
+          anuncioMilanuncios(600006, titulo, 50, { reservado: true }),
+          anuncioMilanuncios(600007, titulo, 60, { envio_disponible: false }),
+          anuncioMilanuncios(600008, "Kindle Oasis 10 gen", 95),
+        ],
+      },
+    );
+    // Ficha del mejor candidato inspeccionada hace poco (caché de inspecciones).
+    const url = "https://www.milanuncios.com/ebooks/kindle-paperwhite-600001.htm";
+    const hash = crypto.createHash("sha1").update(url).digest("hex");
+    fs.writeFileSync(
+      path.join(tmpDir, "cache", `inspeccion-${hash}.json`),
+      JSON.stringify({
+        anuncio: anuncioMilanuncios(600001, titulo, 80, { descripcion: "Como nuevo, con cargador y caja" }),
+        envio_detalle: null,
+        guardado_ms: Date.now(),
+      }),
+    );
+  });
+
+  afterEach(() => {
+    if (previo === undefined) delete process.env.MERCADILLO_SESSION_FILE;
+    else process.env.MERCADILLO_SESSION_FILE = previo;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("buscar_anuncios sin criterios_relevancia → inspeccionar_lote, y analizar_mercado con defaults vs overrides", async () => {
+    const mcp = await abrirClienteMcp({ MERCADILLO_SESSION_FILE: sessionFile });
+    try {
+      // Llamada 1: sin criterios_relevancia (filtro automático) y con presupuesto directo.
+      const busq = await mcp.llamar("buscar_anuncios", {
+        producto: "Kindle Paperwhite",
+        mercados: ["milanuncios"],
+        usar_navegador: false,
+        presupuesto_eur: 100,
+      });
+      assert.equal(busq.error, undefined, JSON.stringify(busq.error));
+      assert.equal(busq.result.isError, undefined, busq.result.content?.[0]?.text);
+      const d = busq.result.structuredContent;
+      assert.equal(d.busqueda_id, "b1");
+      assert.equal(d.fuentes[0].desde_cache, true, "sin red: sale de la caché sembrada");
+      assert.equal(d.anuncios_en_lote, 8);
+      assert.equal(d.presupuesto_eur, 100);
+
+      // Resumen estadístico limpio de serie.
+      const e = d.estadisticas;
+      assert.equal(e.muestra_valida, 5, "solo los Paperwhite comprables (el Oasis es otro modelo)");
+      assert.equal(e.mediana_eur, 100);
+      assert.equal(e.p25_eur, 90);
+      assert.equal(e.min_eur, 80);
+      assert.equal(e.max_eur, 120);
+      assert.deepEqual(e.excluidos_mediana, { reservados: 1, subastas: 0, solo_recogida: 1 });
+      assert.equal(e.muestra_truncada, false, "presupuesto_eur no trunca la muestra");
+      assert.equal(e.aviso_muestra_truncada, null);
+      assert.ok(Array.isArray(d.resumen_por_mercado));
+      assert.equal(d.resumen_por_mercado[0].mercado, "milanuncios");
+      assert.equal(d.resumen_por_mercado[0].min_eur, 80);
+      assert.match(d.revision_agente.instrucciones, /Filtro básico automático/);
+
+      // Presupuesto evaluado desde la primera llamada (Milanuncios Express: 80 € + 5,70 €).
+      const porId = (id) => d.anuncios.find((a) => a.id === String(id));
+      assert.equal(porId(600001).estado_presupuesto, "por_confirmar");
+      assert.equal(porId(600001).sobrecoste_plataforma_estimado_eur, 5.7);
+      assert.equal(porId(600005).estado_presupuesto, "fuera");
+      assert.equal(porId(600006).estado_presupuesto, "fuera", "reservado: no comprable por defecto");
+
+      // Mejores candidatos ya ordenados con sus refs.
+      assert.ok(d.mejores_candidatos.length >= 3);
+      assert.equal(d.mejores_candidatos[0].ref, "b1.0");
+      assert.equal(d.mejores_candidatos[0].precio_eur, 80);
+      assert.ok(d.mejores_candidatos.every((c) => /^b1\.\d+$/.test(c.ref)));
+      assert.ok(d.mejores_candidatos.every((c) => c.reservado !== true && c.envio_disponible !== false));
+      assert.match(busq.result.content[0].text, /Mejores candidatos/);
+      assert.match(busq.result.content[0].text, /inspeccionar_lote/);
+
+      // Llamada 2: inspeccionar_lote con las refs de mejores_candidatos.
+      const refs = d.mejores_candidatos.slice(0, 1).map((c) => c.ref);
+      const insp = await mcp.llamar("inspeccionar_lote", { objetivos: refs, usar_navegador: false });
+      assert.equal(insp.error, undefined);
+      assert.equal(insp.result.isError, undefined);
+      const r0 = insp.result.structuredContent.resultados[0];
+      assert.equal(r0.objetivo, "b1.0");
+      assert.equal(r0.ok, true);
+      assert.equal(r0.anuncio.descripcion, "Como nuevo, con cargador y caja");
+
+      // analizar_mercado (opcional): defaults intactos vs overrides.
+      const def = await mcp.llamar("analizar_mercado", { busqueda_ids: ["b1"], presupuesto_eur: 100 });
+      assert.equal(def.error, undefined);
+      const dd = def.result.structuredContent;
+      assert.equal(dd.estadisticas.mediana_eur, 100);
+      assert.deepEqual(dd.estadisticas.excluidos_mediana, { reservados: 1, subastas: 0, solo_recogida: 1 });
+      assert.equal(dd.inclusiones_agente, undefined);
+
+      const ov = await mcp.llamar("analizar_mercado", {
+        busqueda_ids: ["b1"],
+        presupuesto_eur: 100,
+        incluir_reservados: true,
+        incluir_solo_recogida: true,
+        incluir_subastas: true,
+      });
+      assert.equal(ov.error, undefined);
+      const od = ov.result.structuredContent;
+      assert.equal(od.estadisticas.muestra_valida, 7);
+      assert.equal(od.estadisticas.mediana_eur, 90);
+      assert.deepEqual(od.estadisticas.excluidos_mediana, { reservados: 0, subastas: 0, solo_recogida: 0 });
+      assert.deepEqual(od.inclusiones_agente.incluidos, { reservados: 1, subastas: 0, solo_recogida: 1 });
+      const mano = od.anuncios.find((a) => a.id === "600007");
+      assert.equal(mano.envio_disponible, false, "sigue marcado");
+      assert.equal(mano.estado_presupuesto, "dentro", "60 € en mano, sin comisión");
+      const res = od.anuncios.find((a) => a.id === "600006");
+      assert.equal(res.reservado, true, "sigue marcado");
+      assert.equal(res.disponible_para_modalidad, true);
+
+      assert.equal(mcp.stderr().trim(), "", `stderr limpio: ${mcp.stderr()}`);
+    } finally {
+      mcp.cerrar();
     }
   });
 });

@@ -1,6 +1,7 @@
 import type {
   AnalisisMercado,
   AnuncioAnalizado,
+  CandidatoDestacado,
   RevisionAgente,
   AnuncioComparado,
   EstimacionCostePlataforma,
@@ -172,6 +173,34 @@ export function formatearComparativa(analisis: AnalisisMercado): string[] {
   return lineas;
 }
 
+/** Lista compacta de los mejores candidatos (ref, precio limpio y comisión aparte). */
+export function formatearMejoresCandidatos(
+  candidatos: CandidatoDestacado[] | undefined,
+): string[] {
+  if (!candidatos || candidatos.length === 0) return [];
+  const lineas = [
+    "",
+    `**Mejores candidatos (ya ordenados; refs para \`inspeccionar_lote\`):** ${candidatos.map((c) => c.ref).join(", ")}`,
+  ];
+  for (const c of candidatos) {
+    const extras: string[] = [];
+    if (c.sobrecoste_plataforma_estimado_eur) {
+      extras.push(`+${formatearEuros(c.sobrecoste_plataforma_estimado_eur)} comisión`);
+    }
+    if (c.envio_confirmado_eur !== null) extras.push(`envío ${formatearEuros(c.envio_confirmado_eur)}`);
+    if (c.desviacion_pct !== null) extras.push(`${formatearDesviacion(c.desviacion_pct)} vs mediana`);
+    if (c.estado_presupuesto) extras.push(`presupuesto: ${c.estado_presupuesto}`);
+    if (c.reservado === true) extras.push("reservado");
+    if (c.es_subasta) extras.push("subasta");
+    if (c.envio_disponible === false) extras.push("solo en mano");
+    if (c.relevancia !== "alta") extras.push(`relevancia ${c.relevancia}`);
+    lineas.push(
+      `- \`${c.ref}\` ${formatearEuros(c.precio_eur)} · ${c.mercado} — ${truncar(c.titulo, 70)}${extras.length ? ` _(${extras.join(", ")})_` : ""}`,
+    );
+  }
+  return lineas;
+}
+
 export function formatearRevision(revision: RevisionAgente | undefined): string[] {
   if (!revision) return [];
   const lineas: string[] = ["", "**Revisión del agente (capa 2 del filtro):** " + revision.instrucciones];
@@ -314,6 +343,8 @@ export interface DatosBusquedaFormateable {
   mercados_sin_acceso_directo: Mercado[];
   analisis: AnalisisMercado;
   revision?: RevisionAgente;
+  /** Mejores candidatos ya ordenados con su ref, listos para inspeccionar_lote. */
+  mejores_candidatos?: CandidatoDestacado[];
   profundidad?: string;
   duracion_ms?: number;
   total_lote?: number;
@@ -337,7 +368,11 @@ export function formatearBusqueda(
         ...(datos.profundidad ? { profundidad: datos.profundidad } : {}),
         ...(datos.duracion_ms !== undefined ? { duracion_ms: datos.duracion_ms } : {}),
         fuentes: datos.fuentes,
+        modalidad: datos.analisis.modalidad,
+        presupuesto_eur: datos.analisis.presupuesto_eur,
         estadisticas: datos.analisis.estadisticas,
+        resumen_por_mercado: datos.analisis.resumen_por_mercado,
+        ...(datos.mejores_candidatos ? { mejores_candidatos: datos.mejores_candidatos } : {}),
         ...(datos.revision ? { revision_agente: datos.revision } : {}),
         ...(datos.total_lote !== undefined
           ? { anuncios_en_lote: datos.total_lote, anuncios_devueltos: datos.analisis.anuncios.length }
@@ -390,7 +425,11 @@ export function formatearBusqueda(
     `### Búsqueda \`${datos.busqueda_id}\`: ${datos.producto}`,
     `Fuentes: ${resumenFuentes}${navInfo}${datos.profundidad ? ` · Profundidad: ${datos.profundidad}` : ""}${datos.duracion_ms !== undefined ? ` · ${(datos.duracion_ms / 1000).toFixed(1)} s` : ""}`,
     resumenEstadisticasLinea(datos.analisis),
+    ...(datos.analisis.presupuesto_eur !== null
+      ? [`Presupuesto: ${formatearEuros(datos.analisis.presupuesto_eur)} (marca estado_presupuesto; no oculta anuncios)`]
+      : []),
     ...formatearComparativa(datos.analisis),
+    ...formatearMejoresCandidatos(datos.mejores_candidatos),
     ...(datos.total_lote !== undefined && datos.total_lote > datos.analisis.anuncios.length
       ? [`_Mostrando ${datos.analisis.anuncios.length} de ${datos.total_lote} anuncios del lote (el resto sigue en sesión para filtrar)._`]
       : []),
@@ -414,7 +453,7 @@ export function formatearBusqueda(
 
   lineas.push("");
   lineas.push(
-    `_Paso siguiente: refina al instante con \`filtrar_resultados\` (\`busqueda_ids: ["${datos.busqueda_id}"]\`) e inspecciona los 3-5 finalistas con \`inspeccionar_anuncio\` para confirmar envío real y detalles._`,
+    `_Siguientes pasos (decides tú): si el resultado ya está claro, inspecciona los finalistas de una vez con \`inspeccionar_lote\` (refs de «Mejores candidatos») y enséñalos con \`mostrar_anuncios\`. Si ves ruido, variantes mezcladas o dudas de presupuesto, refina con \`filtrar_resultados\` / \`analizar_mercado\` (\`busqueda_ids: ["${datos.busqueda_id}"]\`) o \`comparar_anuncios\`._`,
   );
 
   return lineas.join("\n");
@@ -676,6 +715,15 @@ export function formatearAnalisis(
   }
   if (analisis.precio_nuevo_eur !== null) {
     extras.push(`Precio nuevo ref.: ${formatearEuros(analisis.precio_nuevo_eur)}`);
+  }
+  if (analisis.inclusiones_agente) {
+    const inc = analisis.inclusiones_agente;
+    const activos = [
+      inc.incluir_subastas ? "subastas" : "",
+      inc.incluir_reservados ? "reservados" : "",
+      inc.incluir_solo_recogida ? "solo recogida" : "",
+    ].filter(Boolean);
+    extras.push(`Incluidos por petición: ${activos.join(", ")}`);
   }
   if (extras.length > 0) detalles.push(extras.join(" · "));
   if (meta?.lotes_no_encontrados?.length) {

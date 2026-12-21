@@ -6,9 +6,11 @@ import {
   comisionMilanunciosExpress,
   compararAnuncios,
   construirIndiceLote,
+  construirRevisionAgente,
   esSubasta,
   estimarCostePlataforma,
   rangoBusquedaDeLotes,
+  seleccionarMejoresCandidatos,
   textoIndicaSubasta,
 } from "../dist/core/index.js";
 import { detectarSubastaEbay } from "../dist/browser/system-browser.js";
@@ -406,5 +408,146 @@ describe("resumen y revisión ignoran lo no comprable", () => {
     for (const l of [L.res50, L.mano60, L.eb25, L.eb30]) {
       assert.equal(claves.has(`${l.mercado}:${l.id}`), false, l.id);
     }
+  });
+});
+
+describe("analizarMercado: overrides del agente (incluir_subastas / reservados / solo_recogida)", () => {
+  const opcionesBase = { producto: "Kindle Paperwhite", presupuesto_eur: 150, modalidad: "envio" };
+
+  it("con los defaults (false) el resultado es idéntico al de no pasar overrides", () => {
+    const L = escenario();
+    const sinOpciones = analizarMercado(Object.values(L), opcionesBase);
+    const conFalse = analizarMercado(Object.values(L), {
+      ...opcionesBase,
+      incluir_subastas: false,
+      incluir_reservados: false,
+      incluir_solo_recogida: false,
+    });
+    assert.deepEqual(conFalse, sinOpciones);
+    assert.equal(sinOpciones.inclusiones_agente, undefined, "sin overrides no aparece el campo");
+    assert.equal(sinOpciones.estadisticas.mediana_eur, 120);
+    assert.deepEqual(sinOpciones.estadisticas.excluidos_mediana, { reservados: 1, subastas: 2, solo_recogida: 1 });
+  });
+
+  it("incluir_subastas: las subastas entran en mediana, posición, orden y presupuesto sin perder es_subasta", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), { ...opcionesBase, incluir_subastas: true });
+    const e = r.estadisticas;
+    // Base: 9 comprables + subastas de 25 y 30 → 25,30,90,95,100,110,120,130,140,160,180.
+    assert.equal(e.muestra_valida, 11);
+    assert.equal(e.mediana_eur, 110);
+    assert.deepEqual(e.excluidos_mediana, { reservados: 1, subastas: 0, solo_recogida: 1 });
+    assert.deepEqual(r.inclusiones_agente, {
+      incluir_subastas: true,
+      incluir_reservados: false,
+      incluir_solo_recogida: false,
+      incluidos: { reservados: 0, subastas: 2, solo_recogida: 0 },
+    });
+    assert.ok(e.avisos.some((a) => /Incluidos en la mediana/.test(a)));
+    const sub = r.anuncios.find((a) => a.id === L.eb25.id);
+    assert.equal(sub.es_subasta, true, "sigue marcada");
+    assert.equal(sub.disponible_para_modalidad, true);
+    assert.notEqual(sub.desviacion_pct, null, "ya tiene posición de precio");
+    assert.equal(sub.estado_presupuesto, "dentro", "25 € + 5 € de envío confirmado");
+    assert.equal(r.anuncios[0].id, L.eb25.id, "ahora encabeza el orden por coste");
+    // Los no incluidos siguen igual.
+    assert.equal(r.anuncios.find((a) => a.id === L.res50.id).disponible_para_modalidad, false);
+    assert.equal(r.anuncios.find((a) => a.id === L.mano60.id).estado_presupuesto, "fuera");
+  });
+
+  it("incluir_reservados: los reservados cuentan sin perder reservado: true", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), { ...opcionesBase, incluir_reservados: true });
+    assert.equal(r.estadisticas.muestra_valida, 10);
+    assert.equal(r.estadisticas.mediana_eur, 115);
+    assert.deepEqual(r.estadisticas.excluidos_mediana, { reservados: 0, subastas: 2, solo_recogida: 1 });
+    assert.deepEqual(r.inclusiones_agente.incluidos, { reservados: 1, subastas: 0, solo_recogida: 0 });
+    const res = r.anuncios.find((a) => a.id === L.res50.id);
+    assert.equal(res.reservado, true);
+    assert.equal(res.disponible_para_modalidad, true);
+    assert.equal(res.estado_presupuesto, "por_confirmar", "Wallapop sin envío confirmado");
+  });
+
+  it("incluir_solo_recogida: con envío, los de solo en mano cuentan sin perder envio_disponible: false", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), { ...opcionesBase, incluir_solo_recogida: true });
+    assert.equal(r.estadisticas.muestra_valida, 10);
+    assert.deepEqual(r.estadisticas.excluidos_mediana, { reservados: 1, subastas: 2, solo_recogida: 0 });
+    const mano = r.anuncios.find((a) => a.id === L.mano60.id);
+    assert.equal(mano.envio_disponible, false);
+    assert.equal(mano.disponible_para_modalidad, true);
+    assert.equal(mano.estado_presupuesto, "dentro", "en mano: 60 € sin comisión ni envío");
+    const wa = r.resumen_por_mercado.find((m) => m.mercado === "wallapop");
+    assert.equal(wa.min_eur, 60, "ahora sí marca el mínimo de la plataforma");
+  });
+
+  it("los tres overrides a la vez: todo entra en la muestra y todo sigue visible con precio limpio y comisión aparte", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), {
+      ...opcionesBase,
+      incluir_subastas: true,
+      incluir_reservados: true,
+      incluir_solo_recogida: true,
+    });
+    assert.equal(r.estadisticas.muestra_valida, 13);
+    assert.equal(r.estadisticas.mediana_eur, 100);
+    assert.deepEqual(r.estadisticas.excluidos_mediana, { reservados: 0, subastas: 0, solo_recogida: 0 });
+    assert.deepEqual(r.inclusiones_agente.incluidos, { reservados: 1, subastas: 2, solo_recogida: 1 });
+    assert.equal(r.anuncios.length, 13, "el presupuesto no oculta ningún anuncio");
+    for (const a of r.anuncios) assert.equal(a.disponible_para_modalidad, true, a.id);
+    const ma = r.anuncios.find((a) => a.id === L.ma180.id);
+    assert.equal(ma.precio_eur, 180, "precio limpio");
+    assert.equal(ma.sobrecoste_plataforma_estimado_eur, 12.7, "comisión aparte");
+    assert.equal(ma.estado_presupuesto, "fuera");
+    const rev = construirRevisionAgente(r);
+    assert.ok(Array.isArray(rev.precios_a_verificar));
+  });
+
+  it("un anuncio con dos motivos solo entra si ambos están anulados", () => {
+    const resSub = anuncio({ mercado: "ebay", precio_eur: 40, envio_eur: 0, comisiones_eur: 0, es_subasta: true, reservado: true });
+    const L = escenario();
+    const lista = [...Object.values(L), resSub];
+    const soloSub = analizarMercado(lista, { ...opcionesBase, incluir_subastas: true });
+    assert.equal(soloSub.anuncios.find((a) => a.id === resSub.id).disponible_para_modalidad, false);
+    const ambos = analizarMercado(lista, { ...opcionesBase, incluir_subastas: true, incluir_reservados: true });
+    assert.equal(ambos.anuncios.find((a) => a.id === resSub.id).disponible_para_modalidad, true);
+  });
+});
+
+describe("seleccionarMejoresCandidatos (vía rápida de 2-3 llamadas)", () => {
+  it("devuelve los relevantes y comprables ya ordenados, con ref, precio limpio y comisión aparte", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), {
+      producto: "Kindle Paperwhite",
+      presupuesto_eur: 150,
+      modalidad: "envio",
+    });
+    const refs = new Map(Object.values(L).map((a, i) => [a.id, `b1.${i}`]));
+    const mejores = seleccionarMejoresCandidatos(r, (a) => refs.get(a.id), 5);
+    assert.equal(mejores.length, 5);
+    assert.equal(mejores[0].ref, refs.get(L.eb95.id));
+    assert.deepEqual(
+      mejores.map((c) => c.ref),
+      r.anuncios.slice(0, 5).map((a) => refs.get(a.id)),
+      "mismo orden que el análisis",
+    );
+    for (const c of mejores) {
+      assert.equal(c.es_subasta, false);
+      assert.notEqual(c.reservado, true);
+      assert.notEqual(c.envio_disponible, false);
+      assert.ok(c.estado_presupuesto !== null);
+    }
+    const w = mejores.find((c) => c.ref === refs.get(L.w100.id));
+    assert.equal(w.precio_eur, 100);
+    assert.equal(w.sobrecoste_plataforma_estimado_eur, 8);
+    assert.equal(seleccionarMejoresCandidatos(r, (a) => a.id, 0).length, 0);
+  });
+
+  it("con overrides, los anuncios incluidos también pueden ser candidatos", () => {
+    const L = escenario();
+    const r = analizarMercado(Object.values(L), { producto: "Kindle Paperwhite", incluir_subastas: true });
+    const mejores = seleccionarMejoresCandidatos(r, (a) => a.id, 3);
+    assert.equal(mejores[0].ref, L.eb25.id);
+    assert.equal(mejores[0].es_subasta, true);
   });
 });
