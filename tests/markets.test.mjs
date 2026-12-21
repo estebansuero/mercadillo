@@ -193,6 +193,10 @@ describe("markets/parsers (search & detail offline fixtures)", () => {
       "https://images.milanuncios.com/api/v1/ma-ad-media-pro/images/abc-123?rule=detail_640x480",
     );
     assert.equal(items[1].reservado, true);
+    // Sin «solo en mano», la comisión queda null para que se estime Milanuncios Express.
+    for (const item of items) {
+      assert.equal(item.comisiones_eur, item.envio_disponible === false ? 0 : null);
+    }
 
     const htmlFallback = fs.readFileSync(
       path.join(FIXTURES_DIR, "milanuncios-fallback.html"),
@@ -200,6 +204,7 @@ describe("markets/parsers (search & detail offline fixtures)", () => {
     );
     const fallbackItems = parsearHtmlMilanuncios(htmlFallback, 10);
     assert.equal(fallbackItems.length, 1);
+    assert.equal(fallbackItems[0].comisiones_eur, null);
 
     // Detalle Milanuncios
     const detailHtml = fs.readFileSync(
@@ -216,6 +221,7 @@ describe("markets/parsers (search & detail offline fixtures)", () => {
     assert.equal(detail.vendedor_valoracion, 4.85);
     assert.equal(detail.vendedor_opiniones, 155);
     assert.equal(detail.estado, "En buen estado");
+    assert.equal(detail.comisiones_eur, detail.envio_disponible === false ? 0 : null);
     assert.equal(detail.imagenes.length, 2);
     assert.ok(detail.imagenes[0].includes("?rule=detail_640x480"));
 

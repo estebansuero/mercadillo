@@ -267,6 +267,7 @@ function deduplicarAnuncios(anuncios: Listing[]): Listing[] {
         imagen_url: anuncio.imagen_url ?? existente.imagen_url,
         imagenes: imagenesCombinadas,
         reservado: anuncio.reservado ?? existente.reservado,
+        es_subasta: anuncio.es_subasta ?? existente.es_subasta,
         vendedor_valoracion:
           anuncio.vendedor_valoracion ?? existente.vendedor_valoracion,
         vendedor_opiniones:
@@ -442,6 +443,28 @@ function resolverClaves(claves: string[]): string[] {
 }
 
 /** Mapa `mercado:id` → referencia corta (`b1.17`); el primer lote gana si se repite. */
+/**
+ * Rango de precio con el que se buscaron los lotes, para avisar de una mediana
+ * truncada. Solo hay tope si TODOS los lotes lo tenían (uno sin límite ya ve los
+ * precios altos); se queda el más amplio. Un filtro posterior (`filtro`) recorta aún más.
+ */
+export function rangoBusquedaDeLotes(
+  lotes: Pick<LoteSesion, "consulta">[],
+  filtro?: { precio_min_eur?: number | null; precio_max_eur?: number | null },
+): { precio_min_eur: number | null; precio_max_eur: number | null } | null {
+  const maxs = lotes.map((l) => l.consulta?.precio_max_eur ?? null);
+  const mins = lotes.map((l) => l.consulta?.precio_min_eur ?? null);
+  let max =
+    maxs.length > 0 && maxs.every((m) => m !== null) ? Math.max(...(maxs as number[])) : null;
+  let min =
+    mins.length > 0 && mins.every((m) => m !== null) ? Math.min(...(mins as number[])) : null;
+  const fMax = filtro?.precio_max_eur ?? null;
+  const fMin = filtro?.precio_min_eur ?? null;
+  if (fMax !== null) max = max === null ? fMax : Math.min(max, fMax);
+  if (fMin !== null) min = min === null ? fMin : Math.max(min, fMin);
+  return max === null && min === null ? null : { precio_min_eur: min, precio_max_eur: max };
+}
+
 export function referenciasDeLotes(lotes: LoteSesion[]): Map<string, string> {
   const refs = new Map<string, string>();
   for (const lote of lotes) {

@@ -34,6 +34,7 @@ import {
   MODOS_NAVEGADOR,
   ModoNavegadorSchema,
   obtenerLotes,
+  rangoBusquedaDeLotes,
   ORDENES,
   OrdenBusquedaSchema,
   type CompareInput,
@@ -261,6 +262,7 @@ function normalizarAnuncioCrudo(raw: unknown, indice: number): Listing {
     imagen_url: obj.imagen_url ?? null,
     imagenes: Array.isArray(obj.imagenes) ? obj.imagenes : [],
     reservado: obj.reservado ?? null,
+    es_subasta: obj.es_subasta ?? null,
     vendedor_valoracion: obj.vendedor_valoracion ?? null,
     vendedor_opiniones: obj.vendedor_opiniones ?? null,
     garantia: obj.garantia ?? null,
@@ -474,6 +476,10 @@ async function ejecutar(argv: string[]): Promise<void> {
         excluir: query.excluir,
         excluir_ruido: sinRuido,
         modalidad,
+        rango_busqueda: {
+          precio_min_eur: query.precio_min_eur ?? null,
+          precio_max_eur: query.precio_max_eur ?? null,
+        },
       });
       const indice = construirIndiceParaLotes(
         lote.anuncios,
@@ -637,6 +643,10 @@ async function ejecutar(argv: string[]): Promise<void> {
         excluir_ruido: Boolean(values["sin-ruido"]),
         modalidad,
         ocultar_no_relevantes: relevanciaMinima !== "baja",
+        rango_busqueda: rangoBusquedaDeLotes(obtenerLotes(resultado.busqueda_ids).lotes, {
+          precio_min_eur: parsearNumero(values.min, "min"),
+          precio_max_eur: parsearNumero(values.max, "max"),
+        }),
       });
       const porClave = new Map(
         analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
@@ -742,6 +752,7 @@ async function ejecutar(argv: string[]): Promise<void> {
         modalidad,
         excluir_ruido: Boolean(values["sin-ruido"]),
         excluir: parsearLista(values.excluir),
+        rango_busqueda: lotesUsados.length > 0 ? rangoBusquedaDeLotes(lotesUsados) : null,
       });
       const indice = construirIndiceParaLotes(
         anuncios,

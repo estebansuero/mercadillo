@@ -111,6 +111,8 @@ export const ListingSchema = z.object({
   imagen_url: HttpsUrlSchema.nullable().default(null),
   imagenes: z.array(HttpsUrlSchema).max(20).default([]),
   reservado: z.boolean().nullable().default(null),
+  /** Subasta (eBay): el precio es la puja actual, no un precio de compra directa. */
+  es_subasta: z.boolean().nullish(),
   vendedor_valoracion: z
     .number()
     .finite()
@@ -341,6 +343,10 @@ export const CompareListingItemSchema = z.object({
     "0 si está confirmado que no las hay. Null si se desconocen",
   ),
   envio_disponible: z.boolean().nullish(),
+  es_subasta: z
+    .boolean()
+    .nullish()
+    .describe("true si es una subasta (eBay): el precio es la puja actual y puede subir"),
 });
 
 export type CompareListingItem = z.infer<typeof CompareListingItemSchema>;

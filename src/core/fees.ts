@@ -189,7 +189,13 @@ export function estimarCostePlataforma(
         nota: "eBay no cobra comisión al comprador; el envío depende de cada vendedor y debe confirmarse en el anuncio.",
       };
 
-    case "milanuncios":
+    case "milanuncios": {
+      const comision =
+        precioRedondeado === null ? null : comisionMilanunciosExpress(precioRedondeado);
+      const articuloMasComision =
+        precioRedondeado !== null && comision !== null
+          ? desdeCentimos(aCentimos(precioRedondeado) + aCentimos(comision))
+          : null;
       return {
         mercado,
         modalidad,
@@ -197,14 +203,26 @@ export function estimarCostePlataforma(
         envio_eur: null,
         envio_confirmado_eur: null,
         envio_pendiente_confirmar: true,
-        comisiones_estimadas_eur: 0,
-        sobrecoste_plataforma_estimado_eur: 0,
-        coste_articulo_mas_comision_eur: precioRedondeado,
+        comisiones_estimadas_eur: comision,
+        sobrecoste_plataforma_estimado_eur: comision,
+        coste_articulo_mas_comision_eur: articuloMasComision,
         total_estimado_eur: null,
         estimado: true,
-        nota: "Sin comisión estándar al comprador; el envío depende del vendedor o de Milanuncios Express y debe confirmarse en el anuncio.",
+        nota: "Comisión de compra protegida de Milanuncios Express (7 % + 0,10 €, mín. 1,70 €, máx. 30 €). El envío depende del vendedor/transportista y debe confirmarse en el anuncio; en trato en persona no hay comisión.",
       };
+    }
   }
+}
+
+/**
+ * Comisión al comprador de Milanuncios Express (compra con envío y pago protegido):
+ * 7 % + 0,10 €, con mínimo 1,70 € y máximo 30 €, calculada en céntimos enteros.
+ * Fuente: ayuda.milanuncios.com. Un artículo a 0 € no paga comisión.
+ */
+export function comisionMilanunciosExpress(precio_eur: number): number {
+  if (precio_eur <= 0) return 0;
+  const cents = aCentimos(precio_eur);
+  return desdeCentimos(Math.min(3000, Math.max(170, Math.round(cents * 0.07) + 10)));
 }
 
 /**

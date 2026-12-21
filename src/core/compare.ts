@@ -26,6 +26,8 @@ export interface AnuncioComparado {
   comisiones_estimadas_eur: number | null;
   estado_presupuesto: EstadoPresupuesto | null;
   estado_presupuesto_estimado: EstadoPresupuesto | null;
+  /** Subasta de eBay: el precio es la puja actual y puede subir. */
+  es_subasta: boolean;
   ahorro_eur: number | null;
   ahorro_estimado_eur: number | null;
   nota_estimacion: string | null;
@@ -38,10 +40,11 @@ export interface ResultadoComparacion {
   anuncios: AnuncioComparado[];
 }
 
+// Milanuncios no está: con envío cobra la comisión de Milanuncios Express (7 % + 0,10 €,
+// mín. 1,70 €, máx. 30 €), que se estima salvo que el agente pase `comisiones_eur`.
 const MERCADOS_SIN_COMISION_COMPRADOR: ReadonlySet<Mercado> = new Set([
   "cashconverters",
   "ebay",
-  "milanuncios",
 ]);
 
 function mercadoDesdeUrl(url: string): Mercado | undefined {
@@ -76,12 +79,18 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
     };
     const precio_eur = anuncio.precio_eur ?? null;
     // Importes que la política de la plataforma deja confirmados aunque el agente no los pase:
-    // sin comisión al comprador en Cash Converters, eBay y Milanuncios; envío gratis en
+    // sin comisión al comprador en Cash Converters y eBay; envío gratis en
     // Cash Converters >= 50 €; y 0 € de envío/comisión en recogida.
     const politica =
       precio_eur !== null && anuncio.mercado
         ? calcularCosteEfectivo(
-            { mercado: anuncio.mercado, precio_eur, envio_eur: null, comisiones_eur: null },
+            {
+              mercado: anuncio.mercado,
+              precio_eur,
+              envio_eur: null,
+              comisiones_eur: null,
+              envio_disponible: anuncio.envio_disponible ?? null,
+            },
             modalidad,
           )
         : null;
@@ -91,9 +100,14 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
     const comisiones_eur =
       anuncio.comisiones_eur ??
       (anuncio.mercado &&
-      (modalidad === "recogida" || MERCADOS_SIN_COMISION_COMPRADOR.has(anuncio.mercado))
+      (modalidad === "recogida" ||
+        anuncio.envio_disponible === false ||
+        MERCADOS_SIN_COMISION_COMPRADOR.has(anuncio.mercado))
         ? 0
         : null);
+    // En una subasta el precio es la puja actual: el final puede subir, así que nunca
+    // se da por «dentro» del presupuesto.
+    const esSubasta = anuncio.es_subasta === true;
 
     const importes = [precio_eur, envio_eur, comisiones_eur];
     const conocidos = importes.filter((v): v is number => v !== null);
@@ -106,7 +120,7 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
       estadoPresupuesto = "por_confirmar";
       if (conocidos.length > 0 && minimoCents > presupuestoCents) {
         estadoPresupuesto = "fuera";
-      } else if (totalCents !== null) {
+      } else if (totalCents !== null && !esSubasta) {
         estadoPresupuesto = "dentro";
       }
     }
@@ -118,6 +132,7 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
             precio_eur,
             envio_eur,
             comisiones_eur,
+            envio_disponible: anuncio.envio_disponible ?? null,
           },
           modalidad,
         )
@@ -142,7 +157,11 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
     if (presupuestoCents !== null) {
       if (estimadoCents !== null) {
         estadoPresupuestoEstimado =
-          estimadoCents <= presupuestoCents ? "dentro" : "fuera";
+          estimadoCents > presupuestoCents
+            ? "fuera"
+            : esSubasta
+              ? "por_confirmar"
+              : "dentro";
       } else if (
         (conocidos.length > 0 && minimoCents > presupuestoCents) ||
         (costeConComisionCents !== null &&
@@ -182,6 +201,7 @@ export function compararAnuncios(entrada: CompareInput): ResultadoComparacion {
       comisiones_estimadas_eur: estimacion?.comisiones_eur ?? comisiones_eur,
       estado_presupuesto: estadoPresupuesto,
       estado_presupuesto_estimado: estadoPresupuestoEstimado,
+      es_subasta: esSubasta,
       ahorro_eur:
         precioNuevoCents !== null && totalCents !== null
           ? desdeCentimos(precioNuevoCents - totalCents)

@@ -20,6 +20,8 @@ interface AnuncioTarjeta {
   titulo?: string | null;
   precio_eur?: number | null;
   coste_estimado_eur?: number | null;
+  /** Artículo + comisión de plataforma (sin el envío, si falta confirmarlo). */
+  coste_articulo_mas_comision_eur?: number | null;
   envio_eur?: number | null;
   envio_confirmado_eur?: number | null;
   envio_disponible?: boolean | null;
@@ -28,6 +30,8 @@ interface AnuncioTarjeta {
   imagen_url?: string | null;
   imagenes?: string[] | null;
   reservado?: boolean | null;
+  /** Subasta de eBay: el precio es la puja actual. */
+  es_subasta?: boolean | null;
   desviacion_pct?: number | null;
 }
 
@@ -697,11 +701,17 @@ function crearTarjeta(anuncio: AnuncioTarjeta, index: number): HTMLElement {
   }
   media.appendChild(marketBadge);
 
-  // Etiqueta derecha solo si el anuncio está reservado
+  // Etiqueta derecha solo si el anuncio está reservado o es una subasta
   if (anuncio.reservado === true) {
     const rightBadge = document.createElement("span");
     rightBadge.className = "mc-badge-right mc-badge-reserved";
     rightBadge.textContent = "Reservado";
+    media.appendChild(rightBadge);
+  } else if (anuncio.es_subasta === true) {
+    const rightBadge = document.createElement("span");
+    rightBadge.className = "mc-badge-right mc-badge-auction";
+    rightBadge.textContent = "Subasta";
+    rightBadge.title = "Subasta: el precio es la puja actual y puede subir";
     media.appendChild(rightBadge);
   }
 
@@ -911,9 +921,17 @@ function montarVista(): void {
   actualizarVista(false);
 }
 
+/** Lo que se paga de verdad: total con envío, si no artículo + comisión, si no el precio. */
+function costeEfectivo(a: AnuncioTarjeta): number | null {
+  for (const v of [a.coste_estimado_eur, a.coste_articulo_mas_comision_eur, a.precio_eur]) {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
 function compararPrecio(a: AnuncioTarjeta, b: AnuncioTarjeta, asc: boolean): number {
-  const pa = typeof a.precio_eur === "number" ? a.precio_eur : null;
-  const pb = typeof b.precio_eur === "number" ? b.precio_eur : null;
+  const pa = costeEfectivo(a);
+  const pb = costeEfectivo(b);
   if (pa === null && pb === null) return 0;
   if (pa === null) return 1; // sin precio siempre al final
   if (pb === null) return -1;

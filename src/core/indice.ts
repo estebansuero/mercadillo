@@ -8,7 +8,12 @@
  */
 
 import type { Listing, Mercado } from "./schema.js";
-import { deducirOrigen, evaluarAnuncio, type AnalizarMercadoOpciones } from "./scoring.js";
+import {
+  deducirOrigen,
+  esSubasta,
+  evaluarAnuncio,
+  type AnalizarMercadoOpciones,
+} from "./scoring.js";
 import { referenciasDeLotes, type LoteSesion } from "./session.js";
 import type { NivelRelevancia } from "./relevance.js";
 
@@ -117,6 +122,8 @@ export function construirIndiceLote(
       anuncio.garantia || anuncio.mercado === "cashconverters" ? "+g" : "",
       origen === "fuera_ue" ? "+fueraUE" : origen === "ue" ? "+ue" : origen === "es_canarias" ? "+can" : "",
       anuncio.envio_disponible === false ? "+mano" : "",
+      esSubasta(anuncio) ? "+subasta" : "",
+      anuncio.reservado === true ? "+res" : "",
     ].join("");
     const titulo = limpiarTitulo(anuncio.titulo);
     const estado = estadoCorto(anuncio.estado);
@@ -169,7 +176,7 @@ export function construirIndiceLote(
   return {
     alcance: "lote completo",
     leyenda:
-      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto según una lista de palabras: confírmalo, +g garantía de tienda, +ue envío desde otro país UE, +fueraUE envío desde fuera de la UE con IVA/aduana, +can Canarias/Ceuta/Melilla, +mano solo venta en persona: sin envío, se paga en mano sin comisión) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | ubicación (ciudad de la tienda, provincia o país; «-» si el mercado no la da en la búsqueda, como Wallapop o Vinted; «N sitios» si el grupo está repartido) | título. Varias refs = anuncios idénticos («+84» = 84 más iguales, no listados). Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
+      "ref | precio € | nivel (A alta, D dudosa, B baja; +ok aceptado por ti, +r posible accesorio/defecto según una lista de palabras: confírmalo, +g garantía de tienda, +ue envío desde otro país UE, +fueraUE envío desde fuera de la UE con IVA/aduana, +can Canarias/Ceuta/Melilla, +mano solo venta en persona: sin envío, se paga en mano sin comisión, +subasta subasta de eBay: el precio es la puja actual y no cuenta en la mediana, +res reservado: no se puede comprar ahora ni cuenta en la mediana) | mercado (wa wallapop, vi vinted, mi milanuncios, eb ebay, cc cashconverters) | estado declarado en la tarjeta («-» si el mercado no lo da en la búsqueda, como Wallapop; los defectos reales solo se ven al inspeccionar) | ubicación (ciudad de la tienda, provincia o país; «-» si el mercado no la da en la búsqueda, como Wallapop o Vinted; «N sitios» si el grupo está repartido) | título. Varias refs = anuncios idénticos («+84» = 84 más iguales, no listados). Usa las refs en aceptar_ids, descartar_ids e inspeccionar_anuncio.",
     total_anuncios: anuncios.length,
     por_nivel,
     lineas,

@@ -661,6 +661,12 @@ button {
   color: var(--mc-text-muted);
 }
 
+.mc-badge-auction {
+  background: var(--mc-pill-glass);
+  color: var(--mc-text-muted);
+  font-style: italic;
+}
+
 .mc-body {
   padding: 12px 14px 13px;
   display: flex;

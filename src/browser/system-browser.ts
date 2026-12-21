@@ -5,6 +5,7 @@ import path from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import {
   redondearEuros,
+  textoIndicaSubasta,
   type Listing,
   type Mercado,
   type ModoNavegador,
@@ -1114,10 +1115,11 @@ function parsearTarjetaEbay(card: RawCardDOM): Listing | null {
   }
   if (envioEur === 0) descPartes.push("Envío gratis");
   else if (envioEur !== null) descPartes.push(`Envío: ${envioEur} €`);
-  if (/¡C[oó]mpralo ya!/i.test(card.text || "")) descPartes.push("Cómpralo ya");
+  const esSubastaCard = detectarSubastaEbay(card.text || "") === true;
+  if (/c[oó]mpralo\s+ya|buy\s+it\s+now/i.test(card.text || "")) descPartes.push("Cómpralo ya");
   else if (/o\s+Mejor\s+oferta/i.test(card.text || ""))
     descPartes.push("Admite mejor oferta");
-  else if (/\bpujas?\b/i.test(card.text || "")) descPartes.push("Subasta");
+  else if (esSubastaCard) descPartes.push("Subasta");
 
   return {
     mercado: "ebay",
@@ -1136,11 +1138,28 @@ function parsearTarjetaEbay(card: RawCardDOM): Listing | null {
     imagen_url: imagen,
     imagenes: imagen ? [imagen] : [],
     reservado: false,
+    es_subasta: esSubastaCard,
     vendedor_valoracion: null,
     vendedor_opiniones: null,
     garantia: null,
     fuente_datos: "navegador",
   };
+}
+
+/**
+ * ¿Es una subasta de eBay? Lee el texto de la tarjeta o de la zona de compra de la
+ * ficha: pujas («3 pujas», «Puja actual», «Pujar», «bids», «Place bid») o la palabra
+ * subasta, sin compra directa («Cómpralo ya» / «Buy It Now») ni «Mejor oferta» (que es
+ * precio fijo negociable). `null` si no hay texto que leer.
+ */
+export function detectarSubastaEbay(texto: string | null | undefined): boolean | null {
+  const t = texto?.trim();
+  if (!t) return null;
+  if (/c[oó]mpralo\s+ya|buy\s+it\s+now|mejor\s+oferta|best\s+offer/i.test(t)) return false;
+  return (
+    /\bpujas?\b|\bpujar\b|puja\s+actual|\bbids?\b|current\s+bid|place\s+bid/i.test(t) ||
+    textoIndicaSubasta(t)
+  );
 }
 
 function selectorBusquedaPorMercado(mercado: Mercado): string {
@@ -2257,6 +2276,16 @@ export async function inspeccionarEnNavegador(
               )
               ?.textContent?.replace(/\s+/g, " ")
               .trim() || "";
+          // Zona de precio y compra: dice si es subasta («Puja actual», «Pujar») o
+          // compra directa («Cómpralo ya»), sin mezclar artículos similares de la página.
+          const ebayBuyBox = Array.from(
+            document.querySelectorAll(
+              ".x-buybox, [data-testid='x-buybox'], .x-price-section, .x-bid-price, .x-bid-action, [data-testid='x-bid-price'], [data-testid='x-bin-action']",
+            ),
+          )
+            .map((el) => el.textContent?.replace(/\s+/g, " ").trim() || "")
+            .join(" · ")
+            .slice(0, 1500);
 
           const imgs: string[] = [];
           for (const img of document.querySelectorAll<HTMLImageElement>("img")) {
@@ -2313,6 +2342,7 @@ export async function inspeccionarEnNavegador(
             ebayShipping,
             ebayCondition,
             ebaySeller,
+            ebayBuyBox,
           };
         }, identificado.mercado);
 
@@ -2530,6 +2560,9 @@ export async function inspeccionarEnNavegador(
           imagen_url: imagenes[0] ?? null,
           imagenes,
           reservado,
+          ...(identificado.mercado === "ebay"
+            ? { es_subasta: detectarSubastaEbay(dom.ebayBuyBox) }
+            : {}),
           vendedor_valoracion: null,
           vendedor_opiniones: vendedorOpiniones,
           garantia: null,

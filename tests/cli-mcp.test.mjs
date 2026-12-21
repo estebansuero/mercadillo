@@ -440,6 +440,34 @@ describe("MCP v2 stdio JSON-RPC handshake (8 tools & 3 prompts)", () => {
       assert.equal(mostrarVacio.error, undefined);
       assert.equal(mostrarVacio.result.isError, true);
 
+      // 8c. mostrar_anuncios lleva el coste efectivo (comisión Express) y marca subastas
+      const mostrarCostes = await rpc("tools/call", {
+        name: "mostrar_anuncios",
+        arguments: {
+          anuncios: [
+            {
+              url: "https://www.milanuncios.com/ebooks/kindle-paperwhite-500777.htm",
+              titulo: "Kindle Paperwhite",
+              precio_eur: 180,
+              envio_disponible: true,
+            },
+            {
+              url: "https://www.ebay.es/itm/123456789012",
+              titulo: "Kindle Paperwhite",
+              precio_eur: 25,
+              es_subasta: true,
+            },
+          ],
+        },
+      });
+      assert.equal(mostrarCostes.error, undefined);
+      const [tMa, tEb] = mostrarCostes.result.structuredContent.anuncios;
+      assert.equal(tMa.coste_articulo_mas_comision_eur, 192.7);
+      assert.equal(tMa.coste_estimado_eur, null);
+      assert.equal(tMa.es_subasta, false);
+      assert.equal(tEb.es_subasta, true);
+      assert.equal(tEb.coste_articulo_mas_comision_eur, 25);
+
       // 9. inspeccionar_anuncio (offline checks: usar_navegador=false -> requiere_navegador graceful; URL invalida -> isError)
       const inspOffline = await rpc("tools/call", {
         name: "inspeccionar_anuncio",

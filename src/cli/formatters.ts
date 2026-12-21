@@ -122,8 +122,36 @@ function resumenEstadisticasLinea(analisis: AnalisisMercado): string {
         .join(" · ")}`,
     );
   }
-  for (const aviso of e.avisos) lineas.push(`> ${aviso}`);
+  if (e.aviso_muestra_truncada) lineas.push(`> ⚠ ${e.aviso_muestra_truncada}`);
+  for (const aviso of e.avisos) {
+    if (aviso !== e.aviso_muestra_truncada) lineas.push(`> ${aviso}`);
+  }
   return lineas.join("\n");
+}
+
+const NOTA_MILANUNCIOS_EXPRESS =
+  "_Milanuncios con envío: se suma la comisión de Milanuncios Express (7 % + 0,10 €, mín. 1,70 €, máx. 30 €); en trato en persona no hay comisión._";
+
+/** Nota de la comisión de Milanuncios Express si la tabla tiene anuncios de Milanuncios con envío. */
+function notaMilanuncios(analisis: AnalisisMercado): string[] {
+  return analisis.modalidad === "envio" &&
+    analisis.anuncios.some((a) => a.mercado === "milanuncios" && a.envio_disponible !== false)
+    ? ["", NOTA_MILANUNCIOS_EXPRESS]
+    : [];
+}
+
+/** Estado de presupuesto legible (mismo criterio que comparar_anuncios). */
+function etiquetaPresupuesto(a: AnuncioAnalizado): string | null {
+  switch (a.estado_presupuesto) {
+    case "dentro":
+      return "dentro de presupuesto";
+    case "fuera":
+      return a.disponible_para_modalidad ? "fuera de presupuesto" : "no comprable ahora";
+    case "por_confirmar":
+      return "presupuesto por confirmar (falta el envío)";
+    default:
+      return null;
+  }
 }
 
 export function formatearComparativa(analisis: AnalisisMercado): string[] {
@@ -204,6 +232,9 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
       : "no";
     const flags: string[] = [];
     if (a.reservado === true) flags.push("[RESERVADO]");
+    if (a.es_subasta) flags.push("[SUBASTA: puja actual, puede subir]");
+    const presupuesto = etiquetaPresupuesto(a);
+    if (presupuesto) flags.push(presupuesto);
     if (a.origen === "fuera_ue") flags.push("⚠ fuera UE (IVA/aduana)");
     if (a.origen === "es_canarias") flags.push("⚠ Canarias/Ceuta/Melilla (DUA)");
     if (a.origen === "ue") flags.push("UE (envío internacional)");
@@ -364,6 +395,7 @@ export function formatearBusqueda(
       : []),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...notaMilanuncios(datos.analisis),
     ...formatearRevision(datos.revision),
   ];
 
@@ -593,6 +625,7 @@ export function formatearAnalisis(
     ...formatearComparativa(analisis),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...notaMilanuncios(analisis),
     ...formatearRevision(meta?.revision),
   ].join("\n");
 }
@@ -655,6 +688,7 @@ export function formatearFiltrado(
     ...formatearComparativa(analisis),
     "",
     renderTablaMarkdown(cabeceras, filas, alinear),
+    ...notaMilanuncios(analisis),
     ...formatearRevision(revision),
   ];
 
@@ -704,7 +738,7 @@ function construirFilasComparacion(anuncios: AnuncioComparado[]): string[][] {
       totalConfirmado,
       presupuesto,
       ahorro,
-      truncar(a.titulo, 48),
+      `${a.es_subasta ? "[SUBASTA] " : ""}${truncar(a.titulo, 48)}`,
       `[ver](${a.url})`,
     ];
   });
@@ -748,6 +782,10 @@ export function formatearComparacion(
     renderTablaMarkdown(cabeceras, filas, alinear),
     "",
     "_Nota: los gastos de envío nunca se inventan; cuando figuran como `pendiente`, confirma el envío real en la ficha con `inspeccionar_anuncio`._",
+    ...(resultado.modalidad === "envio" &&
+    resultado.anuncios.some((a) => a.mercado === "milanuncios")
+      ? [NOTA_MILANUNCIOS_EXPRESS]
+      : []),
   ].join("\n");
 }
 

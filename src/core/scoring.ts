@@ -7,7 +7,7 @@ import {
   type OpcionesEntrega,
 } from "./fees.js";
 import type { IndiceLote } from "./indice.js";
-import type { Listing, ModalidadCompra } from "./schema.js";
+import type { EstadoPresupuesto, Listing, ModalidadCompra } from "./schema.js";
 import {
   evaluarRelevancia,
   extraerGeneracion,
@@ -211,6 +211,35 @@ export function esPosibleRuido(
   return detectarRuido(titulo, producto, excluirExtra).es_ruido;
 }
 
+const PATRON_SUBASTA = /\bsubasta\b|\bauction\b|\b\d+\s*pujas?\b|\b\d+\s*bids?\b/i;
+const PATRON_COMPRA_DIRECTA = /c[oó]mpralo\s+ya|buy\s+it\s+now/i;
+
+/**
+ * ¿El texto de una tarjeta o ficha de eBay describe una subasta? Cuenta las pujas
+ * («3 pujas», «0 bids») o la palabra subasta/auction, salvo que haya compra directa
+ * («Cómpralo ya» / «Buy It Now»): entonces el precio mostrado sí se puede pagar ya.
+ */
+export function textoIndicaSubasta(texto: string | null | undefined): boolean {
+  if (!texto) return false;
+  return PATRON_SUBASTA.test(texto) && !PATRON_COMPRA_DIRECTA.test(texto);
+}
+
+/**
+ * Subasta: el precio es la puja actual y puede subir, así que no sirve como
+ * precio de mercado ni como «chollo». Vale el dato explícito `es_subasta` o, en
+ * eBay, lo que digan el título, el estado o la descripción.
+ */
+export function esSubasta(
+  anuncio: Pick<Listing, "mercado" | "titulo"> &
+    Partial<Pick<Listing, "es_subasta" | "descripcion" | "estado">>,
+): boolean {
+  if (anuncio.es_subasta === true) return true;
+  if (anuncio.es_subasta === false || anuncio.mercado !== "ebay") return false;
+  return textoIndicaSubasta(
+    [anuncio.titulo, anuncio.estado, anuncio.descripcion].filter(Boolean).join(" · "),
+  );
+}
+
 function calcularPercentil(ordenados: number[], p: number): number {
   if (ordenados.length === 0) return 0;
   if (ordenados.length === 1) return redondearEuros(ordenados[0]);
@@ -267,6 +296,17 @@ export interface AnalizarMercadoOpciones {
   modalidad?: ModalidadCompra;
   /** Si es true (por defecto), oculta los anuncios de relevancia baja de `anuncios`. */
   ocultar_no_relevantes?: boolean;
+  /**
+   * Rango de precio con el que se hizo la búsqueda (o el filtro) que generó la
+   * muestra. Con `precio_max_eur` (o un `precio_min_eur` alto) la mediana solo ve
+   * una parte del mercado y se avisa en `estadisticas.aviso_muestra_truncada`.
+   */
+  rango_busqueda?: RangoBusqueda | null;
+}
+
+export interface RangoBusqueda {
+  precio_min_eur?: number | null;
+  precio_max_eur?: number | null;
 }
 
 export type OrigenAnuncio = "es" | "es_canarias" | "ue" | "fuera_ue";
@@ -291,7 +331,21 @@ export interface AnuncioAnalizado extends Listing {
   envio_pendiente_confirmar: boolean;
   coste_estimado_eur: number | null;
   coste_es_estimado: boolean;
+  /**
+   * `true` solo con el coste total confirmado (o el envío gratis confirmado) dentro del
+   * presupuesto; `null` si no hay presupuesto o falta confirmar el envío; `false` si se
+   * pasa o no se puede comprar en esta modalidad (reservado, subasta, solo en mano).
+   */
   dentro_presupuesto: boolean | null;
+  /** Mismo criterio que comparar_anuncios: dentro, fuera o por_confirmar (falta el envío). */
+  estado_presupuesto: EstadoPresupuesto | null;
+  /** Subasta (eBay): el precio es la puja actual; no entra en la mediana ni en el ranking. */
+  es_subasta: boolean;
+  /**
+   * `false` si no se puede comprar ya en la modalidad pedida: reservado, subasta o
+   * «solo venta en persona» analizando con envío. Va detrás en el orden de `anuncios`.
+   */
+  disponible_para_modalidad: boolean;
   ahorro_vs_nuevo_eur: number | null;
   /** Comprar con envío o en persona / en tienda, con el coste de cada vía. */
   entrega: OpcionesEntrega;
@@ -328,6 +382,15 @@ export interface EstadisticasMercado {
   p25_sin_agrupar_eur: number | null;
   /** Mediana por generación cuando la muestra mezcla varias (p. ej. Kindle 10ª/11ª). */
   generaciones: GrupoGeneracion[];
+  /**
+   * Anuncios relevantes con precio que NO entran en la mediana porque no se pueden
+   * comprar a ese precio: reservados, subastas (puja actual) y, con envío, los de
+   * «solo venta en persona». Cada anuncio cuenta en un único motivo (en ese orden).
+   */
+  excluidos_mediana: { reservados: number; subastas: number; solo_recogida: number };
+  /** La búsqueda/filtro que generó la muestra limitaba el precio: la mediana no ve todo el mercado. */
+  muestra_truncada: boolean;
+  aviso_muestra_truncada: string | null;
   avisos: string[];
 }
 
@@ -522,6 +585,78 @@ export function evaluarAnuncio(
   return { relevancia: rel.nivel, motivos_relevancia: rel.motivos, ruido, aceptado };
 }
 
+type MotivoNoComprable = "reservado" | "subasta" | "solo_recogida";
+
+/** Por qué un anuncio no se puede comprar ya a su precio en la modalidad pedida (o null). */
+function motivoNoComprable(anuncio: Listing, modalidad: ModalidadCompra): MotivoNoComprable | null {
+  if (anuncio.reservado === true) return "reservado";
+  if (esSubasta(anuncio)) return "subasta";
+  if (modalidad === "envio" && anuncio.envio_disponible === false) return "solo_recogida";
+  return null;
+}
+
+/**
+ * Estado del presupuesto con el mismo criterio que comparar_anuncios: solo es
+ * «dentro» con el coste total confirmado; si falta el envío y artículo + comisión
+ * caben, queda «por_confirmar» (nunca `dentro_presupuesto: true`).
+ */
+function evaluarPresupuesto(
+  presupuestoCents: number | null,
+  disponible: boolean,
+  coste: ReturnType<typeof calcularCosteEfectivo>,
+  precio: number | null,
+): { estado: EstadoPresupuesto | null; dentro: boolean | null } {
+  if (presupuestoCents === null) return { estado: null, dentro: null };
+  if (!disponible) return { estado: "fuera", dentro: false };
+  if (coste.coste_estimado_eur !== null) {
+    const dentro = aCentimos(coste.coste_estimado_eur) <= presupuestoCents;
+    return { estado: dentro ? "dentro" : "fuera", dentro };
+  }
+  const minimo = coste.coste_articulo_mas_comision_eur ?? precio;
+  if (minimo !== null && aCentimos(minimo) > presupuestoCents) {
+    return { estado: "fuera", dentro: false };
+  }
+  return { estado: "por_confirmar", dentro: null };
+}
+
+/** Un `precio_min_eur` cuenta como «alto» si llega a la mitad de la mediana resultante. */
+const UMBRAL_MIN_TRUNCADO = 0.5;
+
+function formatearEurAviso(v: number): string {
+  return Number.isInteger(v) ? `${v} €` : `${v.toFixed(2).replace(".", ",")} €`;
+}
+
+/**
+ * Aviso si el rango de la búsqueda recorta la muestra: con `precio_max_eur` la
+ * mediana no ve lo que cuesta más (infravalora); con un `precio_min_eur` cercano a la
+ * mediana tampoco ve lo barato (sobrevalora). Un mínimo bajo para quitar accesorios
+ * no cuenta.
+ */
+function describirTruncado(
+  rango: RangoBusqueda | null | undefined,
+  medianaEur: number | null,
+): string | null {
+  if (!rango) return null;
+  const max = rango.precio_max_eur ?? null;
+  const min = rango.precio_min_eur ?? null;
+  const minAlto =
+    min !== null && min > 0 && medianaEur !== null && min >= medianaEur * UMBRAL_MIN_TRUNCADO;
+  if (max === null && !minAlto) return null;
+  const tramo =
+    max !== null && minAlto
+      ? `entre ${formatearEurAviso(min as number)} y ${formatearEurAviso(max)}`
+      : max !== null
+        ? `hasta ${formatearEurAviso(max)}`
+        : `desde ${formatearEurAviso(min as number)}`;
+  const efecto =
+    max !== null && minAlto
+      ? "puede no reflejar el precio real de mercado"
+      : max !== null
+        ? "puede infravalorar el precio real de mercado (no ve los anuncios más caros)"
+        : "puede sobrevalorar el precio real de mercado (no ve los anuncios más baratos)";
+  return `Muestra truncada: la búsqueda se limitó a precios ${tramo}, así que la mediana${medianaEur !== null ? ` (${formatearEurAviso(medianaEur)})` : ""} ${efecto}. Para una referencia fiable, busca sin ese límite de precio y aplica el presupuesto después.`;
+}
+
 function mediana(ordenados: number[]): number {
   return calcularPercentil(ordenados, 0.5);
 }
@@ -558,12 +693,18 @@ export function analizarMercado(
   // El detector de accesorios es solo una pista (+r): no saca anuncios de la mediana
   // salvo que el agente lo pida con `excluir_ruido` (en las pruebas reales marcaba como
   // accesorio «Cuerpo Sony A7 III» o «Switch OLED + estuche + juegos»).
-  const candidatosBase = evaluados.filter(
-    (e) =>
-      (!excluirRuido || !e.ruido.es_ruido) &&
-      e.anuncio.precio_eur !== null &&
-      e.relevancia !== "baja",
-  );
+  // Tampoco cuentan los precios que no se pueden pagar ahora: reservados, subastas
+  // (puja actual, sube hasta el cierre) y, comprando con envío, los de solo en mano.
+  const excluidosMediana = { reservados: 0, subastas: 0, solo_recogida: 0 };
+  const candidatosBase = evaluados.filter((e) => {
+    if (excluirRuido && e.ruido.es_ruido) return false;
+    if (e.anuncio.precio_eur === null || e.relevancia === "baja") return false;
+    const motivo = motivoNoComprable(e.anuncio, modalidad);
+    if (motivo === "reservado") excluidosMediana.reservados += 1;
+    else if (motivo === "subasta") excluidosMediana.subastas += 1;
+    else if (motivo === "solo_recogida") excluidosMediana.solo_recogida += 1;
+    return motivo === null;
+  });
   const soloAlta = candidatosBase.filter((e) => e.relevancia === "alta");
   const baseMediana: "alta" | "alta+dudosa" =
     soloAlta.length >= 4 ? "alta" : "alta+dudosa";
@@ -674,6 +815,22 @@ export function analizarMercado(
       `${conteoRelevancia.dudosa} anuncio(s) de relevancia dudosa: revisa sus títulos y usa \`aceptar_ids\` o \`descartar_ids\` en filtrar_resultados.`,
     );
   }
+  const totalExcluidos =
+    excluidosMediana.reservados + excluidosMediana.subastas + excluidosMediana.solo_recogida;
+  if (totalExcluidos > 0) {
+    const partes = [
+      excluidosMediana.reservados > 0 ? `${excluidosMediana.reservados} reservado(s)` : "",
+      excluidosMediana.subastas > 0 ? `${excluidosMediana.subastas} subasta(s) (puja actual, no precio final)` : "",
+      excluidosMediana.solo_recogida > 0
+        ? `${excluidosMediana.solo_recogida} de solo venta en persona (sin envío)`
+        : "",
+    ].filter(Boolean);
+    avisos.push(
+      `Fuera de la mediana por no poder comprarse a ese precio${modalidad === "envio" ? " con envío" : ""}: ${partes.join(", ")}. Siguen en la lista, detrás de los comprables.`,
+    );
+  }
+  const truncado = describirTruncado(opts.rango_busqueda, medianaGlobal);
+  if (truncado) avisos.push(truncado);
   if (muestraValida > 0 && muestraValida < 4) {
     avisos.push(
       "Muestra pequeña (< 4 anuncios relevantes): la mediana y los percentiles son poco fiables; amplía con más profundidad o consultas alternativas.",
@@ -715,8 +872,9 @@ export function analizarMercado(
     const medianaRef = conGrupo
       ? (medianaPorGeneracion.get(e.generacion as string) as number)
       : medianaGlobal;
+    const subasta = esSubasta(anuncio);
     const posicion =
-      e.relevancia === "baja"
+      e.relevancia === "baja" || subasta
         ? { desviacion_pct: null, percentil_precio: null }
         : posicionPrecio(
             anuncio.precio_eur,
@@ -732,10 +890,8 @@ export function analizarMercado(
       coste.coste_articulo_mas_comision_eur ??
       anuncio.precio_eur;
 
-    const dentroPresupuesto =
-      presupuestoCents === null || referenciaCoste === null
-        ? null
-        : aCentimos(referenciaCoste) <= presupuestoCents;
+    const disponible = motivoNoComprable(anuncio, modalidad) === null;
+    const presupuesto = evaluarPresupuesto(presupuestoCents, disponible, coste, anuncio.precio_eur);
 
     const ahorroVsNuevo =
       precioNuevoCents !== null && referenciaCoste !== null
@@ -762,14 +918,24 @@ export function analizarMercado(
       envio_pendiente_confirmar: coste.envio_pendiente_confirmar,
       coste_estimado_eur: coste.coste_estimado_eur,
       coste_es_estimado: coste.estimado,
-      dentro_presupuesto: dentroPresupuesto,
+      dentro_presupuesto: presupuesto.dentro,
+      estado_presupuesto: presupuesto.estado,
+      es_subasta: subasta,
+      disponible_para_modalidad: disponible,
       ahorro_vs_nuevo_eur: ahorroVsNuevo,
       entrega: opcionesEntrega({ ...anuncio, origen: origen.origen }),
     });
   }
 
-  // Ordena: relevancia, luego no-ruido, con precio y menor coste artículo+comisión.
+  // Ordena: lo relevante delante de `baja`; luego lo que se puede comprar en esta
+  // modalidad (reservados, subastas y solo-en-mano con envío nunca encabezan la lista),
+  // relevancia, no-ruido, con precio y menor coste efectivo.
   resultados.sort((a, b) => {
+    const porBaja = Number(a.relevancia === "baja") - Number(b.relevancia === "baja");
+    if (porBaja !== 0) return porBaja;
+    const porDisponible =
+      Number(!a.disponible_para_modalidad) - Number(!b.disponible_para_modalidad);
+    if (porDisponible !== 0) return porDisponible;
     const porRelevancia = rangoRelevancia(b.relevancia) - rangoRelevancia(a.relevancia);
     if (porRelevancia !== 0) return porRelevancia;
     const porRuido = Number(a.posible_ruido) - Number(b.posible_ruido);
@@ -817,6 +983,9 @@ export function analizarMercado(
       p25_sin_agrupar_eur:
         preciosSinAgrupar.length > 0 ? calcularPercentil(preciosSinAgrupar, 0.25) : null,
       generaciones,
+      excluidos_mediana: excluidosMediana,
+      muestra_truncada: truncado !== null,
+      aviso_muestra_truncada: truncado,
       avisos,
     },
     anuncios: resultados,
@@ -834,7 +1003,10 @@ function resumirPorMercado(anuncios: AnuncioAnalizado[]): ResumenMercado[] {
   }
   return Array.from(porMercado.entries())
     .map(([mercado, lista]) => {
+      // Subastas, reservados y (con envío) solo-en-mano no se pueden comprar a ese
+      // precio: no marcan el mínimo ni la mediana de la plataforma.
       const precios = lista
+        .filter((a) => a.disponible_para_modalidad)
         .map((a) => a.precio_eur)
         .filter((p): p is number => p !== null)
         .sort((x, y) => x - y);
@@ -886,6 +1058,7 @@ export function construirRevisionAgente(
     .filter(
       (a) =>
         a.relevancia !== "baja" &&
+        a.disponible_para_modalidad &&
         a.desviacion_pct !== null &&
         a.desviacion_pct <= DESVIACION_A_VERIFICAR_PCT,
     )

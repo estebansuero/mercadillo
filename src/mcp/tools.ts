@@ -4,6 +4,9 @@ import {
   aceptarAnuncios,
   analizarMercado,
   buscarAnuncioEnSesion,
+  calcularCosteEfectivo,
+  esSubasta,
+  rangoBusquedaDeLotes,
   compararAnuncios,
   construirRevisionAgente,
   consultasDeLotes,
@@ -244,6 +247,10 @@ const AnuncioRegistroItemSchema = z.object({
   imagen_url: HttpsUrlSchema.nullish(),
   imagenes: z.array(HttpsUrlSchema).max(20).optional(),
   reservado: z.boolean().nullish(),
+  es_subasta: z
+    .boolean()
+    .nullish()
+    .describe("true si es una subasta de eBay (el precio es la puja actual)"),
   vendedor_valoracion: z.number().finite().min(0).max(5).nullish(),
   vendedor_opiniones: z.int().min(0).nullish(),
   garantia: z.string().trim().min(1).max(120).nullish(),
@@ -491,23 +498,26 @@ function enriquecerTarjetaDesdeCache(anuncio: Listing): Record<string, unknown> 
         ubicacion: cacheada.ubicacion ?? anuncio.ubicacion,
         estado: cacheada.estado ?? anuncio.estado,
         reservado: cacheada.reservado ?? anuncio.reservado,
+        es_subasta: cacheada.es_subasta ?? anuncio.es_subasta,
         imagen_url: anuncio.imagen_url ?? cacheada.imagen_url,
         imagenes:
           anuncio.imagenes.length > 0 ? anuncio.imagenes : cacheada.imagenes,
       }
     : anuncio;
 
+  // Coste efectivo con envío (comisión de plataforma incluida) para que las tarjetas
+  // ordenen por lo que de verdad se paga y no por el precio bruto.
+  const coste = calcularCosteEfectivo(combinado, "envio");
+  // Solo envíos de verdad: en «solo en mano» el 0 € de envío no es «envío gratis».
   const envioConfirmado =
-    combinado.envio_eur ??
-    (combinado.mercado === "cashconverters" &&
-    combinado.precio_eur !== null &&
-    combinado.precio_eur >= 50
-      ? 0
-      : null);
+    combinado.envio_disponible === false ? combinado.envio_eur : coste.envio_confirmado_eur;
 
   return {
     ...combinado,
     envio_confirmado_eur: envioConfirmado,
+    coste_estimado_eur: coste.coste_estimado_eur,
+    coste_articulo_mas_comision_eur: coste.coste_articulo_mas_comision_eur,
+    es_subasta: esSubasta(combinado),
   };
 }
 
@@ -542,6 +552,7 @@ function normalizarItemRegistro(
     imagen_url: item.imagen_url ?? null,
     imagenes: item.imagenes ?? (item.imagen_url ? [item.imagen_url] : []),
     reservado: item.reservado ?? null,
+    es_subasta: item.es_subasta ?? null,
     vendedor_valoracion: item.vendedor_valoracion ?? null,
     vendedor_opiniones: item.vendedor_opiniones ?? null,
     garantia: item.garantia ?? null,
@@ -643,6 +654,10 @@ export function registrarHerramientas(server: McpServer): void {
         excluir: query.excluir,
         excluir_ruido: entrada.excluir_ruido,
         modalidad: entrada.modalidad,
+        rango_busqueda: {
+          precio_min_eur: query.precio_min_eur ?? null,
+          precio_max_eur: query.precio_max_eur ?? null,
+        },
       });
       const indice = construirIndiceParaLotes(
         lote.anuncios,
@@ -863,6 +878,10 @@ export function registrarHerramientas(server: McpServer): void {
         excluir_ruido: entrada.excluir_ruido,
         modalidad: entrada.modalidad,
         ocultar_no_relevantes: entrada.relevancia_minima !== "baja",
+        rango_busqueda: rangoBusquedaDeLotes(obtenerLotes(resultado.busqueda_ids).lotes, {
+          precio_min_eur: entrada.precio_min_eur,
+          precio_max_eur: entrada.precio_max_eur,
+        }),
       });
       const porClave = new Map(
         analisisBase.anuncios.map((a) => [`${a.mercado}:${a.id}`, a]),
@@ -992,6 +1011,7 @@ export function registrarHerramientas(server: McpServer): void {
         modalidad: entrada.modalidad,
         excluir_ruido: entrada.excluir_ruido,
         excluir: entrada.excluir,
+        rango_busqueda: lotesUsados.length > 0 ? rangoBusquedaDeLotes(lotesUsados) : null,
       });
 
       const indice = construirIndiceParaLotes(

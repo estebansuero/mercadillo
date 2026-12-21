@@ -292,7 +292,7 @@ describe("profundidad, Milanuncios y comparar", () => {
     assert.equal(milanuncios.length, 1);
   });
 
-  it("comparar confirma 0 € de comisión en CC/eBay/Milanuncios y envío gratis CC >= 50 €", () => {
+  it("comparar confirma 0 € de comisión en CC/eBay y envío gratis CC >= 50 €", () => {
     const r = compararAnuncios({
       presupuesto_eur: 100,
       anuncios: [

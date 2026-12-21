@@ -92,7 +92,11 @@ En modalidad **`envio`**: Mercadillo **nunca inventa medias de envío**. Todos l
 | **Vinted** | `0,70 € + 5 %` del precio *(cuando el navegador extrae la comisión real, se usa la confirmada)* | `null` | `true` | Protección al comprador orientativa; el envío varía según país del vendedor, tamaño y punto de recogida. |
 | **Cash Converters** | `0 €` | **`0 €` si `precio_eur >= 50 €`**; `null` si `< 50 €` | `false` si `>= 50 €`; `true` si `< 50 €` | Envío gratis confirmado por política oficial a partir de 50 €; por debajo, confirmar en la ficha. |
 | **eBay España** | `0 €` | `null` | `true` | Sin comisión al comprador; el porte depende del vendedor y origen del envío. |
-| **Milanuncios** | `0 €` | `null` | `true` | Sin comisión estándar al comprador; el porte depende del vendedor o de Milanuncios Express. |
+| **Milanuncios** | **Milanuncios Express**: `0 €` si precio = `0`; si no, `7 % + 0,10 €` con mínimo `1,70 €` y máximo `30 €` *(10 € → 1,70 €; 180 € → 12,70 €; 500 € → 30,00 €)*. En `recogida` o anuncios sin envío (`envio_disponible: false`), `0 €` | `null` | `true` | Tarifa oficial de compra protegida con envío (ayuda.milanuncios.com); el porte depende del vendedor/transportista. Si pasas `comisiones_eur` confirmado, se respeta. |
+
+**Subastas de eBay** (`es_subasta: true`, detectadas por «N pujas»/«Puja actual» sin «Cómpralo ya»): el precio es la puja actual y puede subir, así que no cuentan en la mediana ni reciben `desviacion_pct`/`percentil_precio`, y nunca se dan por «dentro» del presupuesto.
+
+En `analizar_mercado` (y `buscar_anuncios`/`filtrar_resultados`), la mediana excluye además los **reservados** y, en modalidad `envio`, los de **solo venta en persona** (`estadisticas.excluidos_mediana`). Cada anuncio trae `estado_presupuesto` con el mismo criterio que `comparar_anuncios`: `dentro` solo con el coste total confirmado, `por_confirmar` (y `dentro_presupuesto: null`) si falta el envío pero artículo + comisión caben, y `fuera` si se pasa o no se puede comprar en esa modalidad (`disponible_para_modalidad: false`, que además va detrás en el orden). Si la búsqueda tenía `precio_max_eur` (o un `precio_min_eur` cercano a la mediana), `estadisticas.muestra_truncada` y `aviso_muestra_truncada` avisan de que la mediana no ve todo el mercado.
 
 Si en `comparar_anuncios` (o `mercadillo comparar`) proporcionas `envio_eur` o `comisiones_eur` confirmados (incluido `0`), Mercadillo respeta esos valores exactos. Con `--sin-estimacion` / `incluir_estimacion: false`, no aplica ninguna estimación de comisión.
 
