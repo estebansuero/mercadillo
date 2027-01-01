@@ -4,6 +4,7 @@
 // sintéticas (marcadas en cada test): el reservado de Wallapop (en vivo no apareció
 // ninguno) y el badge «Reservado» de Vinted.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -289,6 +290,29 @@ describe("captura pasiva: qué respuestas se leen y cómo se combinan con el DOM
     captura.detener();
     captura.detener();
     assert.equal(manejadores.size, 0, "listener retirado");
+  });
+
+  it("captura: la espera acotada termina aunque no quede nada más vivo en el proceso", () => {
+    const modulo = new URL("../dist/browser/json-pasivo.js", import.meta.url).href;
+    const codigo = `
+      const { iniciarCapturaJsonPasiva } = await import(${JSON.stringify(modulo)});
+      let emitir;
+      const captura = iniciarCapturaJsonPasiva({ on: (_, h) => (emitir = h), off() {} }, "wallapop");
+      emitir({
+        url: () => "https://api.wallapop.com/api/v3/search/section?keywords=switch",
+        status: () => 200,
+        request: () => ({ resourceType: () => "fetch" }),
+        text: () => new Promise(() => {}),
+      });
+      await captura.esperar(50);
+      console.log("fin");
+    `;
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", codigo], {
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /fin/);
   });
 });
 

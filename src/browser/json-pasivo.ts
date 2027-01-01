@@ -669,8 +669,8 @@ export function iniciarCapturaJsonPasiva(
         await Promise.race([
           Promise.allSettled([...pendientes]),
           new Promise<void>((r) => {
+            // Sin `unref`: si fuera lo único vivo, Node saldría a mitad de la espera.
             temporizador = setTimeout(r, restante);
-            temporizador.unref?.();
           }),
         ]);
         if (temporizador) clearTimeout(temporizador);
