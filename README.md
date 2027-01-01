@@ -28,6 +28,13 @@ Una vez conectado como MCP (o vía CLI), simplemente háblale normal:
 
 Mercadillo busca en las **5 plataformas en paralelo**, limpia accesorios/ruido, calcula la mediana real de mercado (sin subastas, reservados ni anuncios solo-recogida cuando pides envío), detecta si el envío viene de fuera de la UE o Canarias/Ceuta/Melilla por código postal, y puede **inspeccionar varios finalistas de golpe con sus fotos reales** para detectar desperfectos o falta de accesorios.
 
+### Novedades en `v0.4.1`
+
+- **Fechas de publicación reales en Milanuncios:** ya no se confunde la última renovación con la publicación (pasaba en 92 de 123 anuncios medidos), así que se ve cuánto lleva de verdad a la venta. La renovación queda aparte, en `fecha_modificacion`.
+- **Más contexto sin peticiones extra:** vistas y favoritos en las fichas de Wallapop, favoritos en Vinted desde la búsqueda, y anuncios promocionados y fecha de edición donde la plataforma los da. Gracias a [@Alvaro137](https://github.com/Alvaro137) ([#4](https://github.com/estebansuero/mercadillo/pull/4)).
+- **Wallapop:** el «Editado hace…» de la ficha ya no aparece como fecha de publicación.
+- **Estabilidad:** la espera de datos del navegador siempre termina en su plazo.
+
 ### Novedades en `v0.4.0`
 
 - **Wallapop al doble de profundidad y con datos completos desde la búsqueda:** paginación real («Cargar más») + lectura pasiva del JSON que ya descarga el navegador para obtener **más del doble de anuncios** (`+113 %` medido en 8 categorías reales) con **ubicación `Ciudad (CP)`, fecha de publicación, descripción, garantías de tienda (`+g`) y origen Canarias/Ceuta/Melilla por CP** sin abrir ni una ficha.
