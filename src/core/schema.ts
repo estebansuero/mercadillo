@@ -106,6 +106,7 @@ export const ListingSchema = z.object({
   estado: z.string().trim().min(1).max(120).nullable().default(null),
   ubicacion: z.string().trim().min(1).max(120).nullable().default(null),
   fecha_publicacion: z.string().trim().min(1).max(80).nullable().default(null),
+  fecha_modificacion: z.string().trim().min(1).max(80).nullish(),
   vendedor: z.string().trim().min(1).max(120).nullable().default(null),
   descripcion: z.string().trim().min(1).max(4000).nullable().default(null),
   imagen_url: HttpsUrlSchema.nullable().default(null),
@@ -113,6 +114,9 @@ export const ListingSchema = z.object({
   reservado: z.boolean().nullable().default(null),
   /** Subasta (eBay): el precio es la puja actual, no un precio de compra directa. */
   es_subasta: z.boolean().nullish(),
+  vistas: z.int().min(0).nullish(),
+  favoritos: z.int().min(0).nullish(),
+  promocionado: z.boolean().nullish(),
   vendedor_valoracion: z
     .number()
     .finite()

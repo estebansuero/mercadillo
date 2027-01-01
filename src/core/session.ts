@@ -251,6 +251,10 @@ function deduplicarAnuncios(anuncios: Listing[]): Listing[] {
         new Set([...(existente.imagenes ?? []), ...(anuncio.imagenes ?? [])]),
       ).slice(0, 20);
       // Conserva campos no nulos si el nuevo anuncio aporta más información.
+      const fechaMod = anuncio.fecha_modificacion ?? existente.fecha_modificacion;
+      const vistas = anuncio.vistas ?? existente.vistas;
+      const favoritos = anuncio.favoritos ?? existente.favoritos;
+      const promocionado = anuncio.promocionado ?? existente.promocionado;
       vistos.set(clave, {
         ...existente,
         precio_eur: anuncio.precio_eur ?? existente.precio_eur,
@@ -262,12 +266,16 @@ function deduplicarAnuncios(anuncios: Listing[]): Listing[] {
         ubicacion: anuncio.ubicacion ?? existente.ubicacion,
         fecha_publicacion:
           anuncio.fecha_publicacion ?? existente.fecha_publicacion,
+        ...(fechaMod !== undefined ? { fecha_modificacion: fechaMod } : {}),
         vendedor: anuncio.vendedor ?? existente.vendedor,
         descripcion: anuncio.descripcion ?? existente.descripcion,
         imagen_url: anuncio.imagen_url ?? existente.imagen_url,
         imagenes: imagenesCombinadas,
         reservado: anuncio.reservado ?? existente.reservado,
         es_subasta: anuncio.es_subasta ?? existente.es_subasta,
+        ...(vistas !== undefined ? { vistas } : {}),
+        ...(favoritos !== undefined ? { favoritos } : {}),
+        ...(promocionado !== undefined ? { promocionado } : {}),
         vendedor_valoracion:
           anuncio.vendedor_valoracion ?? existente.vendedor_valoracion,
         vendedor_opiniones:
@@ -454,11 +462,15 @@ const CAMPOS_COMPLETABLES = [
   "estado",
   "ubicacion",
   "fecha_publicacion",
+  "fecha_modificacion",
   "vendedor",
   "descripcion",
   "imagen_url",
   "reservado",
   "es_subasta",
+  "vistas",
+  "favoritos",
+  "promocionado",
   "envio_disponible",
   "vendedor_valoracion",
   "vendedor_opiniones",

@@ -35,6 +35,7 @@ import {
   parsearHtmlMilanuncios,
 } from "../markets/parsers.js";
 import {
+  fechaIso,
   fusionarAnunciosJsonDom,
   iniciarCapturaJsonPasiva,
   type CapturaJsonPasiva,
@@ -2835,13 +2836,10 @@ export function extraerDetalleWallapopDeNextData(
       ? Math.round(rawScore * 100) / 100
       : null;
 
-  const fechaMatch = dom.bodyText.match(/Editado\s+([^\n]{3,40})/i);
-  const fechaModIso =
-    typeof item?.modifiedDate === "number" && Number.isFinite(item.modifiedDate)
-      ? new Date(item.modifiedDate).toISOString()
-      : null;
-  const fechaPublicacion =
-    limpiarTextoBreve(fechaMatch?.[1], 80) ?? fechaModIso;
+  const fechaModIso = fechaIso(item?.modifiedDate);
+  const fechaCreacionIso = fechaIso(item?.creationDate ?? item?.createdDate);
+  // La ficha solo muestra «Editado hace…»: no es la publicación. Si falta, la completa la búsqueda.
+  const fechaPublicacion = fechaCreacionIso;
 
   const nextImgs: string[] = [];
   if (Array.isArray(item?.images)) {
@@ -2875,6 +2873,17 @@ export function extraerDetalleWallapopDeNextData(
     ),
   ).slice(0, 8);
 
+  const vistas =
+    typeof item?.views === "number" && Number.isInteger(item.views) && item.views >= 0
+      ? item.views
+      : null;
+  const favoritos =
+    typeof item?.favorites === "number" &&
+    Number.isInteger(item.favorites) &&
+    item.favorites >= 0
+      ? item.favorites
+      : null;
+
   return {
     anuncio: {
       mercado: "wallapop",
@@ -2888,11 +2897,14 @@ export function extraerDetalleWallapopDeNextData(
       estado,
       ubicacion,
       fecha_publicacion: fechaPublicacion,
+      ...(fechaModIso ? { fecha_modificacion: fechaModIso } : {}),
       vendedor,
       descripcion,
       imagen_url: imagenes[0] ?? null,
       imagenes,
       reservado,
+      ...(vistas !== null ? { vistas } : {}),
+      ...(favoritos !== null ? { favoritos } : {}),
       vendedor_valoracion: vendedorValoracion,
       vendedor_opiniones: vendedorOpiniones,
       garantia: null,

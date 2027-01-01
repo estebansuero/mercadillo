@@ -232,6 +232,42 @@ describe("markets/parsers (search & detail offline fixtures)", () => {
       true,
     );
     assert.equal(esPaginaVerificacion(html), false);
+
+    // Separa fecha de publicación y modificación cuando vienen ambas.
+    const props = {
+      adListPagination: {
+        adList: {
+          ads: [
+            {
+              url: "/ebooks/kindle-paperwhite-512345699.htm",
+              title: "Kindle Paperwhite 11",
+              price: { cashPrice: { value: 90 } },
+              publishDate: "2026-11-01T10:00:00Z",
+              updateDate: "2026-11-25T12:00:00Z",
+            },
+          ],
+        },
+      },
+    };
+    const htmlAmbas = `<script>window.__INITIAL_PROPS__ = JSON.parse(${JSON.stringify(JSON.stringify(props))});</script>`;
+    const conAmbas = parsearHtmlMilanuncios(htmlAmbas, 10);
+    assert.equal(conAmbas[0].fecha_publicacion, "2026-11-01T10:00:00Z");
+    assert.equal(conAmbas[0].fecha_modificacion, "2026-11-25T12:00:00Z");
+    // Cuando solo viene updateDate, se mantiene como fecha_publicacion.
+    assert.equal(items[0].fecha_publicacion, "2026-11-25T09:30:00Z");
+    assert.equal(items[0].fecha_modificacion, "2026-11-25T09:30:00Z");
+    // En detalle sin updateDate no añade fecha_modificacion.
+    assert.equal("fecha_modificacion" in detail, false);
+    // En detalle con ambas, la renovación no pisa la publicación.
+    const detalleAmbas = parsearDetalleMilanuncios(
+      detailHtml.replace(
+        '\\"publicationDate\\":\\"2026-11-20T09:00:00Z\\"',
+        '$&,\\"updateDate\\":\\"2026-12-20T09:00:00Z\\"',
+      ),
+      "https://www.milanuncios.com/ebooks/kindle-paperwhite-11-gen-16gb-512345678.htm",
+    );
+    assert.equal(detalleAmbas.fecha_publicacion, "2026-11-20T09:00:00Z");
+    assert.equal(detalleAmbas.fecha_modificacion, "2026-12-20T09:00:00Z");
   });
 });
 
@@ -631,6 +667,80 @@ describe("browser/system-browser & inspect image payload guard", () => {
     assert.equal(resDom.anuncio.vendedor_valoracion, 4.8);
     assert.equal(resDom.anuncio.vendedor_opiniones, 310);
     assert.equal(resDom.anuncio.envio_eur, 2.59);
+    assert.equal("vistas" in resDom.anuncio, false);
+    assert.equal("favoritos" in resDom.anuncio, false);
+
+    // Vistas, favoritos y fechas desde __NEXT_DATA__ (incluyendo 0; descarta inválidos).
+    const nextMetricas = JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            title: { original: "Teclado Ducky One 3" },
+            price: { cash: { amount: 40 } },
+            views: 475,
+            favorites: 0,
+            creationDate: 1790000000000,
+            modifiedDate: 1790100000000,
+          },
+        },
+      },
+    });
+    const resMetricas = extraerDetalleWallapopDeNextData(nextMetricas, idenPro, {
+      h1: "Teclado Ducky One 3",
+      bodyText: "",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resMetricas);
+    assert.equal(resMetricas.anuncio.vistas, 475);
+    assert.equal(resMetricas.anuncio.favoritos, 0);
+    assert.equal(resMetricas.anuncio.fecha_publicacion, new Date(1790000000000).toISOString());
+    assert.equal(resMetricas.anuncio.fecha_modificacion, new Date(1790100000000).toISOString());
+
+    // Ficha real: sin creationDate y con «Editado hace…» en pantalla. No es la publicación.
+    const fichaConFecha = (modifiedDate) =>
+      extraerDetalleWallapopDeNextData(
+        JSON.stringify({
+          props: {
+            pageProps: {
+              item: {
+                title: { original: "Teclado" },
+                price: { cash: { amount: 25 } },
+                modifiedDate,
+              },
+            },
+          },
+        }),
+        idenPro,
+        { h1: "Teclado", bodyText: "Editado hace 1 día\n825\n", imgs: [], jsonLds: [] },
+      ).anuncio;
+    const soloEditado = fichaConFecha(1790100000000);
+    assert.equal(soloEditado.fecha_publicacion, null);
+    assert.equal(soloEditado.fecha_modificacion, new Date(1790100000000).toISOString());
+    // Una fecha fuera de rango se descarta en vez de lanzar RangeError.
+    assert.equal("fecha_modificacion" in fichaConFecha(-1e16), false);
+
+    const nextInvalidas = JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            title: { original: "Teclado" },
+            price: { cash: { amount: 25 } },
+            views: -3,
+            favorites: 1.5,
+          },
+        },
+      },
+    });
+    const resInvalidas = extraerDetalleWallapopDeNextData(nextInvalidas, idenPro, {
+      h1: "Teclado",
+      bodyText: "",
+      imgs: [],
+      jsonLds: [],
+    });
+    assert.ok(resInvalidas);
+    assert.equal("vistas" in resInvalidas.anuncio, false);
+    assert.equal("favoritos" in resInvalidas.anuncio, false);
   });
 });
 

@@ -164,6 +164,35 @@ describe("CLI v2 agent-first commands & pipes", () => {
     assert.equal(fs.existsSync(sessionFile), false);
   });
 
+  it("analizar conserva vistas, favoritos, edición y promocionado, y los marca en la tabla", () => {
+    const env = { MERCADILLO_SESSION_FILE: sessionFile };
+    const input = JSON.stringify({
+      producto: "Kindle Paperwhite",
+      anuncios: [
+        {
+          url: "https://www.vinted.es/items/2000009-kindle-paperwhite",
+          titulo: "Kindle Paperwhite 11gen",
+          precio_eur: 100,
+          vistas: 80,
+          favoritos: 20,
+          promocionado: true,
+          fecha_modificacion: "2026-12-20T10:00:00.000Z",
+        },
+      ],
+    });
+    const json = runCli(["analizar", "-"], { env, input });
+    assert.equal(json.status, 0, json.stderr);
+    const [a] = JSON.parse(json.stdout).anuncios;
+    assert.equal(a.vistas, 80);
+    assert.equal(a.favoritos, 20);
+    assert.equal(a.promocionado, true);
+    assert.equal(a.fecha_modificacion, "2026-12-20T10:00:00.000Z");
+
+    const md = runCli(["analizar", "-", "--format", "markdown"], { env, input });
+    assert.equal(md.status, 0, md.stderr);
+    assert.match(md.stdout, /promo, 20 fav\./);
+  });
+
   it("analizar acepta --incluir-subastas, --incluir-reservados y --incluir-solo-recogida (defaults intactos)", () => {
     const env = { MERCADILLO_SESSION_FILE: sessionFile };
     const titulo = "Kindle Paperwhite 11gen 16GB";
@@ -504,6 +533,10 @@ describe("MCP v2 stdio JSON-RPC handshake (10 tools & 3 prompts)", () => {
               url: "https://www.vinted.es/items/900002-kindle-paperwhite",
               titulo: "Kindle Paperwhite 11gen negro",
               precio_eur: 105,
+              vistas: 80,
+              favoritos: 20,
+              promocionado: true,
+              fecha_modificacion: "2026-12-20T10:00:00.000Z",
             },
             {
               url: "https://www.ebay.es/itm/900003000003",
@@ -542,6 +575,11 @@ describe("MCP v2 stdio JSON-RPC handshake (10 tools & 3 prompts)", () => {
       });
       assert.equal(anal.error, undefined);
       assert.equal(anal.result.structuredContent.estadisticas.mediana_eur, 95);
+      const conInteres = anal.result.structuredContent.anuncios.find((a) => a.mercado === "vinted");
+      assert.equal(conInteres.vistas, 80);
+      assert.equal(conInteres.favoritos, 20);
+      assert.equal(conInteres.promocionado, true);
+      assert.equal(conInteres.fecha_modificacion, "2026-12-20T10:00:00.000Z");
 
       // 8. comparar_anuncios
       const comp = await rpc("tools/call", {

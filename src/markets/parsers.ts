@@ -716,8 +716,10 @@ export function parsearHtmlMilanuncios(html: string, limite = 20): Listing[] {
         : typeof ad.shippingType === "string" && ad.shippingType.length > 0
           ? true
           : null;
-    const fecha =
-      limpiarTexto(ad.updateDate, 80) ?? limpiarTexto(ad.publishDate, 80);
+    const fechaPub =
+      limpiarTexto(ad.publicationDate, 80) ?? limpiarTexto(ad.publishDate, 80);
+    const fechaMod = limpiarTexto(ad.updateDate, 80);
+    const fecha = fechaPub ?? fechaMod;
 
     const handleVendedor = limpiarTexto(ad.seoTitle, 80);
     const tipoVendedor =
@@ -748,6 +750,7 @@ export function parsearHtmlMilanuncios(html: string, limite = 20): Listing[] {
       estado,
       ubicacion,
       fecha_publicacion: fecha,
+      ...(fechaMod ? { fecha_modificacion: fechaMod } : {}),
       vendedor,
       descripcion,
       imagen_url: imagenes[0] ?? null,
@@ -896,10 +899,10 @@ export function parsearDetalleMilanuncios(
         : null;
 
   const descripcion = limpiarTexto(ad.description, 4000);
-  const fecha =
-    limpiarTexto(ad.updateDate, 80) ??
-    limpiarTexto(ad.publicationDate, 80) ??
-    limpiarTexto(ad.publishDate, 80);
+  const fechaPub =
+    limpiarTexto(ad.publicationDate, 80) ?? limpiarTexto(ad.publishDate, 80);
+  const fechaMod = limpiarTexto(ad.updateDate, 80);
+  const fecha = fechaPub ?? fechaMod;
 
   return {
     mercado: "milanuncios",
@@ -913,6 +916,7 @@ export function parsearDetalleMilanuncios(
     estado: extraerEstadoMilanuncios(ad),
     ubicacion: formatearUbicacionMilanuncios(ad),
     fecha_publicacion: fecha,
+    ...(fechaMod ? { fecha_modificacion: fechaMod } : {}),
     vendedor,
     descripcion,
     imagen_url: imagenes[0] ?? null,

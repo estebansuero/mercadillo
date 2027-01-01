@@ -531,3 +531,88 @@ describe("exclusiones de búsqueda con descripción rica de Wallapop", () => {
     }
   });
 });
+
+describe("fecha de edición, promocionado, favoritos en búsqueda", () => {
+  it("extrae los campos presentes sin añadir claves nulas ni tocar indice_lote", async () => {
+    const { formatearInspeccion } = await import("../dist/cli/formatters.js");
+    const wp = parsearRespuestaJsonWallapop(WALLAPOP);
+    const pro = porSlug(wp, "nintendo-switch-oled-blanca-1335972685");
+    assert.equal(pro.vendedor, null, "«Perfil top» no implica vendedor profesional");
+    assert.equal(pro.promocionado, true);
+    assert.equal(pro.fecha_modificacion, new Date(1797620753129).toISOString());
+    assert.equal("vistas" in pro, false);
+    assert.equal("favoritos" in pro, false);
+
+    const part = porSlug(wp, "nintendo-switch-oled-juegos-funda-transporte-1336290258");
+    assert.equal(part.vendedor, null);
+    assert.equal(part.promocionado, false);
+
+    const sinBump = parsearRespuestaJsonWallapop([
+      { web_slug: "switch-oled-999", title: "Switch OLED", price: { amount: 180, currency: "EUR" } },
+    ]);
+    assert.equal("promocionado" in sinBump[0], false);
+    assert.equal("fecha_modificacion" in sinBump[0], false);
+
+    const vi = parsearRespuestaJsonVinted(VINTED_HTML);
+    const v0 = vi.find((a) => a.id === "11285854268");
+    const v6 = vi.find((a) => a.id === "11285184656");
+    const vPromo = vi.find((a) => a.id === "11258659488");
+    assert.equal(v0.favoritos, 0);
+    assert.equal(v0.promocionado, false);
+    assert.equal(v6.favoritos, 6);
+    assert.equal(vPromo.favoritos, 31);
+    assert.equal(vPromo.promocionado, true);
+
+    const viApi = parsearRespuestaJsonVinted({
+      items: [
+        {
+          id: 9,
+          title: "Switch OLED",
+          url: "https://www.vinted.es/items/9-switch-oled",
+          price: { amount: "170.00", currency_code: "EUR" },
+          favourite_count: 12,
+          is_promoted: true,
+        },
+      ],
+    });
+    assert.equal(viApi[0].favoritos, 12);
+    assert.equal(viApi[0].promocionado, true);
+
+    // La fusión JSON+DOM no inyecta null en campos opcionales ausentes del DOM.
+    const fusionado = fusionarAnunciosJsonDom(sinBump, [
+      { ...sinBump[0], ubicacion: "Madrid" },
+    ]);
+    assert.equal(fusionado[0].ubicacion, "Madrid");
+    assert.equal("vistas" in fusionado[0], false);
+    assert.equal("favoritos" in fusionado[0], false);
+    assert.equal("promocionado" in fusionado[0], false);
+
+    // indice_lote permanece intacto sin +promo/+favN/+Xd.
+    const indice = construirIndiceLote([pro, vPromo], (a) => `${a.mercado}:${a.id}`, {
+      producto: "Nintendo Switch OLED",
+    });
+    assert.doesNotMatch(indice.lineas.join("\n"), /\+promo|\+fav\d/);
+
+    // formatearInspeccion muestra datos crudos sin porcentajes calculados.
+    const md = formatearInspeccion(
+      {
+        ok: true,
+        estado: "ok",
+        mercado: "wallapop",
+        url: pro.url,
+        modo_navegador_usado: null,
+        anuncio: { ...pro, vistas: 475, favoritos: 12 },
+        estimacion_coste: null,
+        imagenes_adjuntas: [],
+        imagenes_omitidas: [],
+        error: null,
+        latencia_ms: 10,
+      },
+      "markdown",
+    );
+    assert.match(md, /Vistas: 475 · Favoritos: 12/);
+    assert.doesNotMatch(md, /%/);
+    assert.match(md, /Promocionado: sí/);
+    assert.match(md, /Editado:/);
+  });
+});

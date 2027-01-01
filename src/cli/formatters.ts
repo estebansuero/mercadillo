@@ -269,6 +269,8 @@ function construirFilasAnalizadas(anuncios: AnuncioAnalizado[]): string[][] {
     if (a.origen === "es_canarias") flags.push("⚠ Canarias/Ceuta/Melilla (DUA)");
     if (a.origen === "ue") flags.push("UE (envío internacional)");
     if (a.generacion) flags.push(`${a.generacion}ª gen`);
+    if (a.promocionado === true) flags.push("promo");
+    if (typeof a.favoritos === "number" && a.favoritos > 0) flags.push(`${a.favoritos} fav.`);
     if (a.estado) flags.push(truncar(a.estado, 22));
     if (a.ubicacion) flags.push(truncar(a.ubicacion, 22));
     const resumenDesc = a.descripcion ? truncar(a.descripcion, 60) : null;
@@ -562,6 +564,11 @@ export function formatearInspeccion(
   if (a.estado) meta.push(`Estado: ${a.estado}`);
   if (a.ubicacion) meta.push(`Ubicación: ${a.ubicacion}`);
   if (a.garantia) meta.push(`Garantía: ${a.garantia}`);
+  if (a.promocionado === true) meta.push("Promocionado: sí");
+  if (a.fecha_publicacion) meta.push(`Publicado: ${a.fecha_publicacion}`);
+  if (a.fecha_modificacion && a.fecha_modificacion !== a.fecha_publicacion) {
+    meta.push(`Editado: ${a.fecha_modificacion}`);
+  }
   if (a.vendedor) {
     const rep =
       a.vendedor_valoracion !== null
@@ -569,6 +576,8 @@ export function formatearInspeccion(
         : "";
     meta.push(`Vendedor: ${a.vendedor}${rep}`);
   }
+  if (typeof a.vistas === "number") meta.push(`Vistas: ${a.vistas}`);
+  if (typeof a.favoritos === "number") meta.push(`Favoritos: ${a.favoritos}`);
   if (meta.length > 0) lineas.push(`- ${meta.join(" · ")}`);
 
 

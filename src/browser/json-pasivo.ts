@@ -77,7 +77,7 @@ function importeEur(v: unknown): number | null {
   return importe(v2.amount);
 }
 
-function fechaIso(v: unknown): string | null {
+export function fechaIso(v: unknown): string | null {
   const v2 = definido(v);
   let ms: number | null = null;
   if (typeof v2 === "number" && Number.isFinite(v2)) {
@@ -226,6 +226,13 @@ export function parsearRespuestaJsonWallapop(json: unknown): Listing[] {
       extraerGarantiaDeTexto(titulo) ??
       (bandera(it.has_warranty) === true ? "Con garantía (según Wallapop)" : null);
 
+    const fechaModificacion = fechaIso(it.modified_at ?? it.modifiedAt);
+    const bump = esObj(it.bump) ? (it.bump as Obj) : null;
+    const promocionado =
+      bump && typeof bump.type === "string" && bump.type.trim() !== ""
+        ? bump.type.trim().toLowerCase() !== "none"
+        : null;
+
     out.push({
       mercado: "wallapop",
       id: iden.id,
@@ -238,11 +245,14 @@ export function parsearRespuestaJsonWallapop(json: unknown): Listing[] {
       estado,
       ubicacion: ubicacionWallapop(it.location),
       fecha_publicacion: fechaIso(it.created_at ?? it.creation_date),
+      ...(fechaModificacion ? { fecha_modificacion: fechaModificacion } : {}),
+      // `is_top_profile` es la insignia «Perfil top» (reputación), también en particulares.
       vendedor: null,
       descripcion,
       imagen_url: imagenes[0] ?? null,
       imagenes,
       reservado,
+      ...(promocionado !== null ? { promocionado } : {}),
       vendedor_valoracion: null,
       vendedor_opiniones: null,
       garantia,
@@ -430,6 +440,18 @@ export function parsearRespuestaJsonVinted(entrada: unknown): Listing[] {
       Boolean,
     );
 
+    const rawFav = definido(
+      it.favouriteCount ?? it.favourite_count ?? it.favoriteCount ?? it.favorite_count,
+    );
+    const favNum =
+      typeof rawFav === "number"
+        ? rawFav
+        : typeof rawFav === "string" && /^\d+$/.test(rawFav.trim())
+          ? Number.parseInt(rawFav.trim(), 10)
+          : Number.NaN;
+    const favoritos = Number.isInteger(favNum) && favNum >= 0 ? favNum : null;
+    const promocionado = bandera(it.isPromoted ?? it.is_promoted);
+
     out.push({
       mercado: "vinted",
       id: iden.id,
@@ -447,6 +469,8 @@ export function parsearRespuestaJsonVinted(entrada: unknown): Listing[] {
       imagen_url: imagenes[0] ?? null,
       imagenes,
       reservado,
+      ...(favoritos !== null ? { favoritos } : {}),
+      ...(promocionado !== null ? { promocionado } : {}),
       vendedor_valoracion: null,
       vendedor_opiniones: null,
       garantia: null,
@@ -466,10 +490,14 @@ const CAMPOS_RELLENABLES = [
   "estado",
   "ubicacion",
   "fecha_publicacion",
+  "fecha_modificacion",
   "vendedor",
   "descripcion",
   "imagen_url",
   "reservado",
+  "vistas",
+  "favoritos",
+  "promocionado",
   "garantia",
 ] as const satisfies readonly (keyof Listing)[];
 
@@ -495,8 +523,12 @@ export function fusionarAnunciosJsonDom(json: Listing[], dom: Listing[]): Listin
     const combinado: Listing = { ...j };
     const destino = combinado as Record<string, unknown>;
     for (const campo of CAMPOS_RELLENABLES) {
-      if (combinado[campo] === null || combinado[campo] === undefined) {
-        destino[campo] = d[campo] ?? null;
+      if (
+        (combinado[campo] === null || combinado[campo] === undefined) &&
+        d[campo] !== null &&
+        d[campo] !== undefined
+      ) {
+        destino[campo] = d[campo];
       }
     }
     if (combinado.imagenes.length === 0 && d.imagenes.length > 0) combinado.imagenes = d.imagenes;
